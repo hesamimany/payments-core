@@ -123,6 +123,9 @@ class Settings(BaseSettings):
     rpc_ethereum: str = "https://ethereum-rpc.publicnode.com"
     trongrid: str = "https://api.trongrid.io"
     trongrid_api_key: str | None = None
+    # Tronscan carries the only per-transfer block number for Tron, so it is the
+    # discovery feed. Nile: https://nileapi.tronscan.org
+    tronscan: str = "https://apilist.tronscanapi.com"
 
     invoice_ttl_seconds: int = 1800
     grace_seconds: int = 3600
@@ -157,6 +160,10 @@ class Settings(BaseSettings):
         if spec.kind == "tron":
             return self.tron_xprv
         return getattr(self, f"evm_xprv_{chain_key}", None)
+
+    def tronscan_for(self, chain_key: str) -> str:
+        """Transfer-feed base URL. Only Tron has a separate feed host."""
+        return self.tronscan
 
     def rpc_for(self, chain_key: str) -> str:
         spec = CHAINS[chain_key]

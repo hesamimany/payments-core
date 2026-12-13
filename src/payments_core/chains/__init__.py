@@ -26,6 +26,7 @@ def build_adapter(
             rpc,
             settings.trongrid_api_key,
             transport=transport,  # type: ignore[arg-type]
+            api_base=settings.tronscan,
         )
     return EvmAdapter(
         spec,

@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from .chains import ChainAdapter, ChainError, build_adapter
 from .config import CHAINS, Settings
 from .db import make_engine, make_session_factory, write_transaction
+from .derivation import normalise_address
 from .invoices import expire_due_invoices, list_open_invoices
 from .ledger import apply_transfers, promote_confirmations, rollback_orphans
 from .models import ChainCursor, Invoice, InvoiceStatus, utcnow
@@ -89,16 +90,19 @@ class Watcher:
                 # advance and reorgs are visible.
                 from_block = max(0, cursor - spec.confirmations)
 
+            # Normalise per chain: EVM is case-insensitive, Tron base58 is
+            # not. Lower-casing a Tron address produces a string that is not an
+            # address at all, so the adapter would reject every invoice.
             by_address: dict[str, Invoice] = {}
             for invoice in open_invoices:
-                by_address[invoice.address.lower()] = invoice
+                by_address[normalise_address(chain_key, invoice.address)] = invoice
 
             transfers = adapter.fetch_transfers(list(by_address), from_block, head)
             counters["transfers"] = len(transfers)
 
             grouped: dict[str, list] = {}
             for transfer in transfers:
-                invoice = by_address.get(transfer.to_address.lower())
+                invoice = by_address.get(normalise_address(chain_key, transfer.to_address))
                 if invoice is None:
                     log.warning(
                         "%s: transfer to unknown address %s tx=%s",
