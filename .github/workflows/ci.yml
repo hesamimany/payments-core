@@ -44,12 +44,12 @@ jobs:
           uv pip install "psycopg[binary]"
 
       - name: Lint
-        run: uv run ruff check src tests examples
+        run: .venv/bin/ruff check src tests examples
 
       - name: Tests (SQLite + PostgreSQL)
         env:
           PAYMENTS_TEST_PG_URL: postgresql+psycopg://payments:testpw@127.0.0.1:5432/payments
-        run: uv run pytest tests/ -q
+        run: .venv/bin/python -m pytest tests/ -q
 
       - name: Secret scan
         run: |
