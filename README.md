@@ -1,0 +1,154 @@
+# payments-core
+
+Self-custodial USDT invoicing for Telegram bots. One shared core, many bots.
+
+A bot asks for an invoice; the payer sends USDT on-chain to an address that
+belongs to *your* wallet; a watcher confirms it; the bot grants access. There is
+no processor, no account balance, no payout request, and no third party holding
+funds between the payer and you.
+
+```
+  bot A ─┐                      ┌─> invoice + address ─> payer
+         ├─> payments-core ─────┤
+  bot B ─┘        │             └─> status polled by the bot
+                  │
+                  ├─ watcher ──> chain RPC (read-only, xpub only)
+                  └─ sweeper ──> consolidation (xprv, separate host)
+```
+
+## Why one core and not per-bot code
+
+Two bots is not "scale". The reason to share is that address derivation,
+confirmation counting, reorg handling and exactly-once crediting are the code
+that loses money when it is wrong, and you do not want two drifting copies of
+it. The bots stay thin: create invoice, poll status, grant access.
+
+## Supported chains
+
+| Chain | Asset | Decimals | Confirmations | Address strategy |
+|---|---|---|---|---|
+| Tron | USDT TRC20 | 6 | 19 (~1 min) | pre-activated pool |
+| BNB Smart Chain | USDT BEP20 | **18** | 25 | fresh per invoice |
+| Polygon | USDT | 6 | 64 | fresh per invoice |
+| Ethereum | USDT ERC20 | 6 | 12 | fresh per invoice |
+
+EVM chains share one address space, so adding a fourth EVM chain is a config
+entry plus an RPC URL. Only Tron is a genuinely separate integration.
+
+> BEP20 USDT uses **18** decimals while every other USDT uses 6. This is set per
+> chain in `config.py` and asserted in `tests/test_adapters.py`. Getting it wrong
+> misprices every BSC invoice by 12 orders of magnitude.
+
+## Install
+
+```bash
+uv pip install -e ".[dev]"
+cp .env.example .env      # then fill in xpubs and RPC URLs
+payments-core init-db
+```
+
+Python 3.11+. SQLite by default; PostgreSQL supported and tested
+(`psycopg[binary]`).
+
+## Bots use it like this
+
+```python
+from payments_core.db import make_engine, make_session_factory
+from payments_core.invoices import create_invoice, get_invoice, to_view
+from payments_core.config import get_settings
+
+settings = get_settings()
+engine = make_engine(settings.db_url)
+Sessions = make_session_factory(engine)
+
+# in a handler
+with Sessions() as session:
+    invoice = create_invoice(
+        session, settings,
+        bot_id="mybot", user_id=str(message.from_user.id),
+        chain="tron", amount="9.99", reference="plan-pro",
+    )
+    view = to_view(session, invoice)
+    await message.answer(
+        f"Send exactly {view.expected_human} {view.asset} to:\n"
+        f"`{view.address}`\n\nExpires in 30 minutes."
+    )
+
+# a background task polls get_invoice(...) every ~10s and edits the message
+```
+
+`bot_id` is on every row from day one, so tenant separation already exists when
+you add a third bot.
+
+## Layout
+
+```
+src/payments_core/
+  config.py       chain registry (decimals, contracts, confirmations) + settings
+  money.py        integer atom arithmetic; floats are refused
+  db.py           engine/session, AtomAmount type, SQLite WAL + BEGIN IMMEDIATE
+  models.py       invoice, payment_event, address_lease, chain_cursor, audit_log
+  derivation.py   xpub -> address (BIP44); no private key ever needed
+  chains/         evm.py (eth_getLogs), tron.py (TronGrid)
+  invoices.py     create / expire / cancel / view
+  ledger.py       crediting, confirmation gating, reorg rollback
+  watcher.py      the polling loop
+  sweeper.py      threshold consolidation (signing deliberately not shipped)
+  cli.py          operator commands
+```
+
+## Operator commands
+
+```bash
+payments-core init-db
+payments-core seed-pool --chain tron --count 10     # pre-activate Tron addresses
+payments-core create-invoice --chain bsc --amount 12.50
+payments-core show <invoice-id>
+payments-core audit --limit 50
+payments-core watch                                # the long-running process
+payments-core sweep --destination 0xYourWallet     # dry run by default
+```
+
+## Guarantees this code makes, and how they are enforced
+
+| Guarantee | Mechanism | Test |
+|---|---|---|
+| A payment is credited at most once | `UNIQUE (chain, tx_id, log_index)` + `ON CONFLICT DO NOTHING` | `test_duplicate_transfer_is_never_credited_twice`, `test_replay_is_idempotent_on_every_backend` |
+| No credit before confirmation | events below `spec.confirmations` stay `detected` | `test_below_confirmation_threshold_credits_nothing` |
+| A reorged payment is un-credited | block-hash re-verification, credit recomputed from surviving events | `test_reorg_rollback_reverses_the_credit` |
+| Two invoices never share an address | row-locked lease allocation | `test_concurrent_invoices_never_share_an_address` |
+| Atom precision is exact past 2^63 | `AtomAmount` stores canonical decimal strings | `test_atoms_past_int64_round_trip_exactly` |
+| An RPC outage is not "no payments" | adapters raise `ChainError`; the loop logs and retries | `test_evm_rpc_error_raises_not_returns_empty` |
+| Dust cannot settle an invoice | `min_credit_atoms` floor | `test_dust_does_not_settle_an_invoice` |
+| A look-alike token is not money | contract address compared against the registry | `test_tron_ignores_other_token_contracts` |
+| Bots cannot spend | only xpubs are loaded; no signing code in the package | `test_derivation.py` |
+
+## What is deliberately not here
+
+* **No hot-key signing.** `sweeper._broadcast` raises by design. Wiring an xprv
+  into the same host that runs two public bots puts spendable funds behind a
+  Telegram webhook. See `docs/OPERATIONS.md` for the intended split.
+* **No HTTP gateway.** It is an importable package. Promote it to a service when
+  a non-Python consumer actually exists.
+* **No multi-tenant merchant onboarding, no custody, no KYC.** That is a
+  different product with a different risk profile.
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest tests/ -q
+
+# including the PostgreSQL half
+PAYMENTS_TEST_PG_URL=postgresql+psycopg://payments:pw@127.0.0.1:55420/payments \
+  .venv/bin/python -m pytest tests/ -q
+```
+
+## Before you take real money
+
+Read `docs/OPERATIONS.md` and `docs/THREAT-MODEL.md`, then run the whole flow on
+Tron Nile and BSC testnet with worthless tokens. A first real payment should be
+small, and you should reconcile it by hand against the block explorer.
+
+## License
+
+MIT

@@ -1,0 +1,47 @@
+[project]
+name = "payments-core"
+version = "0.1.0"
+description = "Self-custodial crypto payments core for Telegram bots: invoice engine, chain watcher, threshold sweeper."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Mohammad Hesam Imani" }]
+
+dependencies = [
+    "sqlalchemy>=2.0.30",
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "bip-utils>=2.9.3",
+]
+
+[project.optional-dependencies]
+evm = ["eth-account>=0.11"]
+tron = ["tronpy>=0.5"]
+dev = [
+    "pytest>=8.2",
+    "respx>=0.21",
+    "ruff>=0.5",
+]
+
+[project.scripts]
+payments-core = "payments_core.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/payments_core"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "S", "RUF"]
+ignore = ["S101", "S603", "S607"]

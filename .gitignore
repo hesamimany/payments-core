@@ -1,0 +1,38 @@
+# secrets — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+xprv*
+seed*
+mnemonic*
+
+# python
+__pycache__/
+*.py[oc]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+wheels/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# runtime artefacts
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+sweeps.log
+reconcile-*.json
+
+# editors
+.idea/
+.vscode/
+.DS_Store
