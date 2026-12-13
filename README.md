@@ -89,7 +89,7 @@ src/payments_core/
   db.py           engine/session, AtomAmount type, SQLite WAL + BEGIN IMMEDIATE
   models.py       invoice, payment_event, address_lease, chain_cursor, audit_log
   derivation.py   xpub -> address (BIP44); no private key ever needed
-  chains/         evm.py (eth_getLogs), tron.py (TronGrid)
+  chains/         evm.py (eth_getLogs), tron.py (Tronscan feed + TronGrid receipts)
   invoices.py     create / expire / cancel / view
   ledger.py       crediting, confirmation gating, reorg rollback
   watcher.py      the polling loop
@@ -141,7 +141,16 @@ payments-core sweep --destination 0xYourWallet     # dry run by default
 # including the PostgreSQL half
 PAYMENTS_TEST_PG_URL=postgresql+psycopg://payments:pw@127.0.0.1:55420/payments \
   .venv/bin/python -m pytest tests/ -q
+
+# read-only probes of the live testnets, plus one full invoice settlement on
+# Tron Nile bound to an address that really received USDT. Skipped by default:
+PAYMENTS_LIVE=1 .venv/bin/python -m pytest tests/test_live.py -q
 ```
+
+The `live` suite exists because a fixture that invents a field the API does not
+return keeps the mocked suite green over a dead adapter. That is not
+hypothetical: TronGrid stopped returning a per-transfer `block`, every real
+transfer was dropped, and the mocked tests passed. Never delete these.
 
 ## Before you take real money
 

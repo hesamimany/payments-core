@@ -25,6 +25,17 @@ one of these is rejected regardless of how convenient it is.
 7. **Secrets never enter the repository.** `.env`, `xprv*`, `seed*`, `mnemonic*`
    are gitignored. CI runs a secret scan.
 8. **Audit rows are append-only.** Nothing updates or deletes `audit_log`.
+9. **Load-bearing API fields are validated, never defaulted.** Reading a field
+   with a sentinel fallback (`row.get("block", 0)`) produces a record that looks
+   valid, fails a filter, and raises nothing. A missing block number, amount or
+   log index must raise.
+10. **A mocked fixture may not invent a field the API does not return.** Every
+    adapter fixture traces to a recorded real response, and `tests/test_live.py`
+    reads the same endpoints for real. A fixture that drifts turns the suite
+    green over a dead adapter.
+11. **Addresses are normalised per chain, never generically.** EVM is
+    case-insensitive; Tron base58 is not. Lower-casing a Tron address yields an
+    invalid string, so a chain-agnostic `.lower()` in shared code is a bug.
 
 ## Handling secrets
 

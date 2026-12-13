@@ -39,6 +39,9 @@ packages = ["src/payments_core"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+markers = [
+    "live: hits public testnets read-only; skipped unless PAYMENTS_LIVE=1",
+]
 
 [tool.ruff]
 line-length = 100
