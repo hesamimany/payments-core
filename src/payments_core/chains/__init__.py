@@ -28,6 +28,7 @@ def build_adapter(
             transport=transport,  # type: ignore[arg-type]
             api_base=settings.tronscan,
         )
+    # Explicit argument > settings override > the chain's registry default.
     return EvmAdapter(
         spec,
         rpc,

@@ -12,7 +12,7 @@ are load-bearing and easy to get wrong:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -35,6 +35,11 @@ class ChainSpec:
     native_symbol: str
     label: str
     asset: str = "USDT"
+    # Widest eth_getLogs range the default endpoint accepts. Public endpoints
+    # differ by orders of magnitude here (one advertises 50 blocks), and a
+    # width that is merely slow on one chain is rejected outright on another.
+    # Unused for Tron, which pages an address feed instead of scanning ranges.
+    max_block_range: int = 1000
 
     @property
     def atom_scale(self) -> int:
@@ -57,6 +62,10 @@ CHAINS: dict[str, ChainSpec] = {
         label="Tron (TRC20)",
     ),
     # BEP20 USDT is 18 decimals — the classic footgun.
+    # BSC's default endpoint caps a query by *result count* (20000), not by
+    # block count, so a catch-up scan can be refused even at a modest width.
+    # The adapter narrows on that error; 1000 is the width the endpoint accepts
+    # for a normally filtered query, measured rather than guessed.
     "bsc": ChainSpec(
         key="bsc",
         kind="evm",
@@ -67,6 +76,7 @@ CHAINS: dict[str, ChainSpec] = {
         address_strategy="fresh",
         native_symbol="BNB",
         label="BNB Smart Chain (BEP20)",
+        max_block_range=1000,
     ),
     "polygon": ChainSpec(
         key="polygon",
@@ -78,6 +88,7 @@ CHAINS: dict[str, ChainSpec] = {
         address_strategy="fresh",
         native_symbol="POL",
         label="Polygon (ERC20)",
+        max_block_range=3000,
     ),
     # Mainnet gas makes small tickets uneconomic for the payer. Keep it off
     # unless someone actually needs it.
@@ -91,6 +102,7 @@ CHAINS: dict[str, ChainSpec] = {
         address_strategy="fresh",
         native_symbol="ETH",
         label="Ethereum (ERC20)",
+        max_block_range=2000,
     ),
 }
 
@@ -118,8 +130,12 @@ class Settings(BaseSettings):
     evm_xprv_polygon: str | None = None
     tron_xprv: str | None = None
 
-    rpc_bsc: str = "https://bsc-dataseed.binance.org"
-    rpc_polygon: str = "https://polygon-rpc.com"
+    # Chosen by probing eth_getLogs with the real contract filter, not by
+    # reputation. bsc-dataseed.binance.org answers -32005 "limit exceeded" for
+    # every range, and polygon-rpc.com answers 403 "tenant disabled" — both were
+    # defaults here and both meant the watcher could never settle anything.
+    rpc_bsc: str = "https://bsc-rpc.publicnode.com"
+    rpc_polygon: str = "https://polygon-bor-rpc.publicnode.com"
     rpc_ethereum: str = "https://ethereum-rpc.publicnode.com"
     trongrid: str = "https://api.trongrid.io"
     trongrid_api_key: str | None = None
@@ -137,7 +153,10 @@ class Settings(BaseSettings):
     min_credit_atoms: int = 1_000_000  # 1 USDT at 6 decimals; below = dust
 
     poll_interval_seconds: int = 15
-    evm_max_block_range: int = 1000
+    # Override the per-chain default from the registry. Leave unset unless an
+    # endpoint needs something narrower: one global width is wrong for every
+    # chain but one.
+    evm_max_block_range: int | None = None
     reorg_check_depth: int = 64
 
     log_level: str = "INFO"
@@ -175,8 +194,8 @@ class Settings(BaseSettings):
         return [k for k in CHAINS if self.xpub_for(k)]
 
 
-def get_settings(**overrides: object) -> Settings:
-    return Settings(**overrides)  # type: ignore[arg-type]
+def get_settings(**overrides: Any) -> Settings:
+    return Settings(**overrides)
 
 
 __all__ = ["CHAINS", "ChainSpec", "Settings", "get_settings"]
