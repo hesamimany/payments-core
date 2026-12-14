@@ -35,6 +35,12 @@ it. The bots stay thin: create invoice, poll status, grant access.
 EVM chains share one address space, so adding a fourth EVM chain is a config
 entry plus an RPC URL. Only Tron is a genuinely separate integration.
 
+`PAYMENTS_NETWORK=testnet` swaps the whole registry for test chains — Tron Nile
+and BSC testnet have a canonical test USDT; Sepolia and Amoy do not, so a chain
+enabled there must be given its own contract or startup is refused. Decimals and
+confirmation counts are identical across networks so the testnet rung exercises
+the same arithmetic. Run `payments-core doctor` to verify a profile end to end.
+
 > BEP20 USDT uses **18** decimals while every other USDT uses 6. This is set per
 > chain in `config.py` and asserted in `tests/test_adapters.py`. Getting it wrong
 > misprices every BSC invoice by 12 orders of magnitude.
@@ -100,6 +106,7 @@ src/payments_core/
 ## Operator commands
 
 ```bash
+payments-core doctor                               # preflight: chain ids, decimals, one real scan
 payments-core init-db
 payments-core seed-pool --chain tron --count 10     # pre-activate Tron addresses
 payments-core create-invoice --chain bsc --amount 12.50
@@ -119,7 +126,10 @@ payments-core sweep --destination 0xYourWallet     # dry run by default
 | Two invoices never share an address | row-locked lease allocation | `test_concurrent_invoices_never_share_an_address` |
 | Atom precision is exact past 2^63 | `AtomAmount` stores canonical decimal strings | `test_atoms_past_int64_round_trip_exactly` |
 | An RPC outage is not "no payments" | adapters raise `ChainError`; the loop logs and retries | `test_evm_rpc_error_raises_not_returns_empty` |
-| The default endpoint can actually serve the scan | every shipped `PAYMENTS_RPC_*` answers a real watcher pass; a refused range is narrowed, then raised | `test_live_default_rpc_serves_a_watcher_scan` |
+| The default endpoint can actually serve the scan | every shipped `PAYMENTS_RPC_*` answers a real watcher pass; a refused range is narrowed, then raised | `test_live_mainnet_default_rpc_serves_a_watcher_scan` |
+| A network switch cannot re-point a live invoice | the invoice records its network; specs resolve from it | `test_a_network_switch_never_re_points_an_existing_invoice` |
+| Two EVM chains on one xpub work | leases are unique per (network, chain, address) | `test_same_xpub_on_two_evm_chains_does_not_collide` |
+| A cancelled invoice frees its address | release matches the lease's `invoice_id`, not a case-folded address | `test_cancelling_an_evm_invoice_releases_its_address` |
 | Dust cannot settle an invoice | `min_credit_atoms` floor | `test_dust_does_not_settle_an_invoice` |
 | A look-alike token is not money | contract address compared against the registry | `test_tron_ignores_other_token_contracts` |
 | Bots cannot spend | only xpubs are loaded; no signing code in the package | `test_derivation.py` |

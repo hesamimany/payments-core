@@ -26,7 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .chains import ChainAdapter, ChainError, build_adapter
-from .config import CHAINS, Settings
+from .config import Settings, spec_for
 from .db import make_engine, make_session_factory, write_transaction
 from .models import (
     AddressLease,
@@ -52,10 +52,14 @@ class SweepCandidate:
     address: str
     invoice_id: str
     amount_atoms: int
+    # Carried, not looked up: decimals depend on the invoice's network, and a
+    # candidate formatted with another network's decimals shows the wrong amount
+    # to the operator approving the sweep.
+    decimals: int = 6
 
     @property
     def human(self) -> str:
-        return format_amount(self.amount_atoms, CHAINS[self.chain].decimals)
+        return format_amount(self.amount_atoms, self.decimals)
 
 
 def find_candidates(session: Session, settings: Settings, chain_key: str) -> list[SweepCandidate]:
@@ -64,6 +68,7 @@ def find_candidates(session: Session, settings: Settings, chain_key: str) -> lis
         select(Invoice, AddressLease)
         .join(AddressLease, AddressLease.invoice_id == Invoice.id)
         .where(
+            Invoice.network == settings.network,
             Invoice.chain == chain_key,
             Invoice.status.in_([InvoiceStatus.PAID.value, InvoiceStatus.OVERPAID.value]),
             AddressLease.state == AddressState.ASSIGNED.value,
@@ -80,6 +85,7 @@ def find_candidates(session: Session, settings: Settings, chain_key: str) -> lis
                 address=lease.address,
                 invoice_id=invoice.id,
                 amount_atoms=invoice.received_atoms,
+                decimals=spec_for(invoice.chain, invoice.network).decimals,
             )
         )
     return out
@@ -175,7 +181,7 @@ def run_sweep(
 
     with sessions() as session:
         for chain_key in chains:
-            if chain_key not in CHAINS:
+            if chain_key not in settings.chains():
                 continue
             adapter = adapters.get(chain_key) or build_adapter(chain_key, settings)
             adapters.setdefault(chain_key, adapter)

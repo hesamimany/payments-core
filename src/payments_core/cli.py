@@ -12,12 +12,16 @@ import json
 import logging
 import sys
 
-from .config import CHAINS, get_settings
+from .config import MAINNET_CHAINS, get_settings, spec_for
 from .db import init_schema, make_engine, make_session_factory
 from .invoices import cancel_invoice, create_invoice, seed_pool, to_view
 from .models import AuditLog, Invoice, PaymentEvent
 from .money import format_amount
 from .sweeper import run_sweep
+
+# Both registries carry the same chain keys, so the CLI can offer every chain and
+# let the configured network decide which contract and endpoint that means.
+ALL_CHAINS = tuple(sorted(MAINNET_CHAINS))
 
 
 def _session():
@@ -75,6 +79,7 @@ def cmd_create_invoice(args: argparse.Namespace) -> int:
                     "id": view.id,
                     "status": view.status,
                     "chain": view.chain,
+                    "network": view.network,
                     "address": view.address,
                     "amount": view.expected_human,
                     "asset": view.asset,
@@ -96,10 +101,10 @@ def cmd_show(args: argparse.Namespace) -> int:
             print(f"no such invoice: {args.invoice_id}", file=sys.stderr)
             engine.dispose()
             return 1
-        decimals = CHAINS[invoice.chain].decimals
+        decimals = spec_for(invoice.chain, invoice.network).decimals
         print(f"id          {invoice.id}")
         print(f"bot/user    {invoice.bot_id} / {invoice.user_id}")
-        print(f"chain       {invoice.chain} ({invoice.asset})")
+        print(f"chain       {invoice.chain} on {invoice.network} ({invoice.asset})")
         print(f"status      {invoice.status}")
         print(f"address     {invoice.address}")
         print(
@@ -158,6 +163,96 @@ def cmd_watch(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    """Preflight: prove the configured network profile can actually settle.
+
+    Checks the things that fail silently in production — an endpoint that is
+    reachable but refuses eth_getLogs, a chain id belonging to another network, a
+    token whose decimals disagree with the registry (12 orders of magnitude), and
+    a chain enabled with no token contract at all.
+    """
+    from .chains import ChainError, build_adapter
+    from .chains.evm import EvmAdapter
+
+    settings = get_settings()
+    problems: list[str] = []
+    print(f"network   {settings.network.upper()}")
+    print(f"db        {settings.db_url}")
+
+    enabled = settings.enabled_chains()
+    if not enabled:
+        print("chains    none enabled — set at least one PAYMENTS_*_XPUB")
+        return 1
+    for chain_key in enabled:
+        spec = settings.spec_for(chain_key)
+        print(f"\n[{chain_key}] {spec.label}")
+        print(f"  contract      {spec.contract or '<MISSING>'}")
+        print(f"  decimals      {spec.decimals}  confirmations {spec.confirmations}")
+
+        if not spec.has_contract:
+            problems.append(
+                f"{chain_key}: no token contract for {settings.network}; "
+                f"set PAYMENTS_CONTRACT_{chain_key.upper()}"
+            )
+            continue
+
+        try:
+            adapter = build_adapter(chain_key, settings)
+        except ChainError as exc:
+            problems.append(str(exc))
+            continue
+
+        try:
+            print(f"  endpoint      {adapter.rpc_url}")
+            head = adapter.latest_block()
+            print(f"  head          {head}")
+            if head <= 0:
+                problems.append(f"{chain_key}: endpoint reports no blocks")
+
+            if isinstance(adapter, EvmAdapter):
+                actual_id = adapter.chain_id()
+                expected_id = spec.chain_id
+                verdict = "OK" if actual_id == expected_id else "MISMATCH"
+                print(f"  chain_id      {actual_id} (expected {expected_id}) {verdict}")
+                if actual_id != expected_id:
+                    problems.append(
+                        f"{chain_key}: endpoint is chain {actual_id}, but "
+                        f"{settings.network} expects {expected_id}"
+                    )
+                decimals = adapter.token_decimals()
+                verdict = "OK" if decimals == spec.decimals else "MISMATCH"
+                print(f"  token decimals {decimals} (expected {spec.decimals}) {verdict}")
+                if decimals != spec.decimals:
+                    problems.append(
+                        f"{chain_key}: contract reports {decimals} decimals, registry "
+                        f"says {spec.decimals} — every amount would be wrong"
+                    )
+
+            # One real watcher pass at the chain's own width. Tron needs a
+            # base58 probe address, so use the token contract itself — a valid
+            # address that always exists.
+            probe = (
+                spec.contract
+                if spec.kind == "tron"
+                else "0x000000000000000000000000000000000000dEaD"
+            )
+            rows = adapter.fetch_transfers([probe], head - spec.max_block_range, head)
+            print(f"  getLogs       OK at width {spec.max_block_range} ({len(rows)} rows)")
+        except ChainError as exc:
+            problems.append(f"{chain_key}: {exc}")
+        finally:
+            adapter.close()
+
+    print()
+    if problems:
+        print(f"{len(problems)} problem(s):")
+        for problem in problems:
+            print(f"  - {problem}")
+        return 1
+    print("all checks passed")
+    return 0
+
+
 def cmd_sweep(args: argparse.Namespace) -> int:
     settings = get_settings()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -182,13 +277,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_init_db)
 
     p = sub.add_parser("seed-pool", help="pre-derive / pre-activate addresses")
-    p.add_argument("--chain", required=True, choices=sorted(CHAINS))
+    p.add_argument("--chain", required=True, choices=ALL_CHAINS)
     p.add_argument("--start-index", type=int, default=0)
     p.add_argument("--count", type=int, default=10)
     p.set_defaults(func=cmd_seed_pool)
 
     p = sub.add_parser("create-invoice", help="create an invoice (testing/ops)")
-    p.add_argument("--chain", required=True, choices=sorted(CHAINS))
+    p.add_argument("--chain", required=True, choices=ALL_CHAINS)
     p.add_argument("--amount", required=True, help="human amount, e.g. 12.50")
     p.add_argument("--bot-id", default="cli")
     p.add_argument("--user-id", default="cli")
@@ -212,9 +307,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--iterations", type=int, help="stop after N passes (testing)")
     p.set_defaults(func=cmd_watch)
 
+    p = sub.add_parser("doctor", help="preflight the configured network and endpoints")
+    p.set_defaults(func=cmd_doctor)
+
     p = sub.add_parser("sweep", help="consolidate settled addresses")
     p.add_argument("--destination", required=True)
-    p.add_argument("--chain", action="append", choices=sorted(CHAINS))
+    p.add_argument("--chain", action="append", choices=ALL_CHAINS)
     p.add_argument(
         "--execute",
         action="store_true",

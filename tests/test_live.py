@@ -1,9 +1,13 @@
-"""Read-only live probes against public testnets.
+"""Read-only live probes against public testnets, driven through the real seam.
 
-These exist for one reason: a fixture that invents a field the real API does
-not return keeps the mocked suite green over a dead adapter. The Tron adapter
-shipped exactly that bug — fixtures carried a ``block`` field that TronGrid had
-stopped returning — so every real transfer was dropped and no test noticed.
+These exist for one reason: a fixture that invents a field the real API does not
+return keeps the mocked suite green over a dead adapter. The Tron adapter shipped
+exactly that bug — fixtures carried a ``block`` field that TronGrid had stopped
+returning — so every real transfer was dropped and no test noticed.
+
+They go through ``PAYMENTS_NETWORK=testnet`` and ``build_adapter`` rather than
+patching a registry in place, so what is exercised is the configuration an
+operator would actually use. Nothing here is ``dataclasses.replace``-d together.
 
 They never touch funds, never need an API key, and are skipped unless
 ``PAYMENTS_LIVE=1``:
@@ -13,7 +17,6 @@ They never touch funds, never need an API key, and are skipped unless
 
 from __future__ import annotations
 
-import dataclasses
 import os
 from decimal import Decimal
 
@@ -24,7 +27,7 @@ from payments_core.chains import build_adapter
 from payments_core.chains.base import ChainError
 from payments_core.chains.evm import TRANSFER_TOPIC, EvmAdapter
 from payments_core.chains.tron import TronAdapter
-from payments_core.config import CHAINS, get_settings
+from payments_core.config import TESTNET_CHAINS, get_settings
 from payments_core.db import init_schema, make_engine, make_session_factory
 from payments_core.invoices import create_invoice
 from payments_core.models import AddressLease, AddressState, ChainCursor, Invoice, PaymentEvent
@@ -38,22 +41,63 @@ pytestmark = [
     ),
 ]
 
+# Read from the registry, not hard-coded: if the profile and these constants ever
+# disagree, the profile is what the code uses and the test should say so.
 NILE_TRONGRID = "https://nile.trongrid.io"
 NILE_TRONSCAN = "https://nileapi.tronscan.org"
-# Tether USD on Tron Nile: 6 decimals, same interface as mainnet USDT.
-NILE_USDT = "TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf"
-
+NILE_USDT = TESTNET_CHAINS["tron"].contract
 BSC_TESTNET_RPC = "https://bsc-testnet-rpc.publicnode.com"
-# BSC-USD on BSC testnet: 18 decimals, like mainnet BEP20 USDT.
-BSC_TESTNET_USDT = "0x337610d27c682E347C9cD60BD4b3b107C9d34dDd"
+BSC_TESTNET_USDT = TESTNET_CHAINS["bsc"].contract
 
 
-def _nile_spec():
-    return dataclasses.replace(CHAINS["tron"], contract=NILE_USDT)
+def _testnet_settings(**overrides: object):
+    return get_settings(network="testnet", **overrides)
 
 
-def _bsc_testnet_spec():
-    return dataclasses.replace(CHAINS["bsc"], contract=BSC_TESTNET_USDT, confirmations=25)
+def _find_settled_transfer(head: int, *, behind: int = 40) -> dict:
+    """A real Nile USDT transfer comfortably below the node head.
+
+    Nile produces a block every 3s, so a fixed page of the newest rows can be
+    entirely inside the last two minutes — and the confirmation window is 19
+    blocks. Page backwards until a row is old enough; never assume one page is.
+    """
+    start = 0
+    for _ in range(10):
+        resp = httpx.get(
+            f"{NILE_TRONSCAN}/api/token_trc20/transfers",
+            params={
+                "limit": 200,
+                "start": start,
+                "sort": "-timestamp",
+                "contract_address": NILE_USDT,
+            },
+            timeout=30,
+        )
+        rows = resp.json().get("token_transfers") or []
+        if not rows:
+            break
+        candidates = [
+            row
+            for row in rows
+            if row.get("to_address")
+            and row["to_address"] != NILE_USDT
+            and isinstance(row.get("block"), int)
+            and row["block"] < head - behind
+            and int(row.get("quant") or 0) > 0
+        ]
+        if candidates:
+            return candidates[-1]  # oldest in the page: furthest past the window
+        start += len(rows)
+    raise AssertionError("no settled Nile USDT transfer found while paging back")
+
+
+def test_live_the_profile_points_at_the_endpoints_it_claims():
+    settings = _testnet_settings()
+    assert settings.rpc_for("tron") == NILE_TRONGRID
+    assert settings.tronscan_for("tron") == NILE_TRONSCAN
+    assert settings.rpc_for("bsc") == BSC_TESTNET_RPC
+    assert settings.spec_for("tron").contract == NILE_USDT
+    assert settings.spec_for("bsc").contract == BSC_TESTNET_USDT
 
 
 def test_live_tron_feed_still_carries_block_numbers():
@@ -73,32 +117,20 @@ def test_live_tron_feed_still_carries_block_numbers():
 
 
 def test_live_tron_nile_reads_a_real_transfer():
-    adapter = TronAdapter(_nile_spec(), NILE_TRONGRID, api_base=NILE_TRONSCAN)
+    adapter = build_adapter("tron", _testnet_settings())
+    assert isinstance(adapter, TronAdapter)
+    assert adapter.spec.contract == NILE_USDT
     try:
         head = adapter.latest_block()
         assert head > 0
 
         # Discover a real recipient from the feed rather than hard-coding an
-        # address that may have gone quiet.
-        resp = httpx.get(
-            f"{NILE_TRONSCAN}/api/token_trc20/transfers",
-            params={"limit": 50, "start": 0, "sort": "-timestamp", "contract_address": NILE_USDT},
-            timeout=30,
-        )
-        # Comfortably below the node head: the Tronscan feed can be a block or
-        # two ahead of TronGrid, and probing that race says nothing about the
-        # adapter. (In production the watcher re-scans the confirmation window,
-        # so a row above the head is picked up on the next pass.)
-        candidates = [
-            row
-            for row in resp.json().get("token_transfers") or []
-            if row.get("to_address")
-            and row["to_address"] != NILE_USDT
-            and isinstance(row.get("block"), int)
-            and row["block"] < head - 40
-        ]
-        assert candidates, "no recent Nile USDT recipient to probe"
-        probe = candidates[0]
+        # address that may have gone quiet. Comfortably below the node head: the
+        # Tronscan feed can be a block or two ahead of TronGrid, and probing that
+        # race says nothing about the adapter. (In production the watcher
+        # re-scans the confirmation window, so a row above the head is picked up
+        # on the next pass.)
+        probe = _find_settled_transfer(head)
 
         transfers = adapter.fetch_transfers([probe["to_address"]], probe["block"] - 1, head)
 
@@ -115,44 +147,27 @@ def test_live_tron_nile_reads_a_real_transfer():
 
 
 def test_live_tron_nile_settles_an_invoice_end_to_end(tmp_path):
-    """The whole path against a real chain: feed -> adapter -> watcher -> ledger.
+    """The whole path against a real chain: config -> feed -> watcher -> ledger.
 
-    The invoice is bound to an address that really received USDT on Nile, so
-    this settles without spending anything. Before the adapter fix this test
-    would sit at ``pending`` forever, which is exactly what production would do.
+    The invoice is bound to an address that really received USDT on Nile, so this
+    settles without spending anything. Before the adapter fix it would sit at
+    ``pending`` forever, which is exactly what production would do.
     """
-    adapter = TronAdapter(_nile_spec(), NILE_TRONGRID, api_base=NILE_TRONSCAN)
+    settings = _testnet_settings(
+        db_url=f"sqlite:///{tmp_path / 'live.db'}",
+        # The pool slot is inserted directly below, so no derivation happens;
+        # this only has to be present for the chain to be enabled.
+        tron_xpub="xpub-not-derived-in-this-test",
+        invoice_ttl_seconds=86_400,
+        min_credit_atoms=1,
+    )
+    adapter = build_adapter("tron", settings)
     try:
         head = adapter.latest_block()
-        resp = httpx.get(
-            f"{NILE_TRONSCAN}/api/token_trc20/transfers",
-            params={"limit": 200, "start": 0, "sort": "-timestamp", "contract_address": NILE_USDT},
-            timeout=30,
-        )
         # Old enough to be past the 19-block confirmation window.
-        candidates = [
-            row
-            for row in resp.json().get("token_transfers") or []
-            if row.get("to_address")
-            and row["to_address"] != NILE_USDT
-            and isinstance(row.get("block"), int)
-            and row["block"] < head - 40
-            and int(row.get("quant") or 0) > 0
-        ]
-        assert candidates, "no settled Nile USDT transfer to bind an invoice to"
-        probe = candidates[0]
+        probe = _find_settled_transfer(head)
         amount = str(Decimal(int(probe["quant"])).scaleb(-6))
 
-        settings = get_settings(
-            db_url=f"sqlite:///{tmp_path / 'live.db'}",
-            # The pool slot is inserted directly below, so no derivation happens;
-            # this only has to be present for the chain to be enabled.
-            tron_xpub="xpub-not-derived-in-this-test",
-            trongrid=NILE_TRONGRID,
-            tronscan=NILE_TRONSCAN,
-            invoice_ttl_seconds=86_400,
-            min_credit_atoms=1,
-        )
         engine = make_engine(settings.db_url)
         init_schema(engine)
         sessions = make_session_factory(engine)
@@ -162,6 +177,7 @@ def test_live_tron_nile_settles_an_invoice_end_to_end(tmp_path):
             session.add(
                 AddressLease(
                     chain="tron",
+                    network="testnet",
                     address=probe["to_address"],
                     derivation_index=0,
                     state=AddressState.FREE.value,
@@ -171,15 +187,11 @@ def test_live_tron_nile_settles_an_invoice_end_to_end(tmp_path):
             session.commit()
 
             invoice = create_invoice(
-                session,
-                settings,
-                bot_id="live-test",
-                user_id="u1",
-                chain="tron",
-                amount=amount,
+                session, settings, bot_id="live-test", user_id="u1", chain="tron", amount=amount
             )
             assert invoice.address == probe["to_address"]
-            session.add(ChainCursor(chain="tron", last_block=probe["block"] - 1))
+            assert invoice.network == "testnet"
+            session.add(ChainCursor(network="testnet", chain="tron", last_block=probe["block"] - 1))
             session.commit()
             invoice_id = invoice.id
 
@@ -206,18 +218,23 @@ def test_live_tron_nile_settles_an_invoice_end_to_end(tmp_path):
             for event in events:
                 assert event.block_number > 0
                 assert event.log_index >= 0
+                assert event.network == "testnet"
         engine.dispose()
     finally:
         adapter.close()
 
 
 def test_live_bsc_testnet_serves_filtered_getlogs():
-    # The default mainnet endpoint (bsc-dataseed) rejects these ranges with
-    # -32005, so the watcher would retry forever and settle nothing.
-    adapter = EvmAdapter(_bsc_testnet_spec(), BSC_TESTNET_RPC, max_block_range=100)
+    # The former mainnet default (bsc-dataseed) rejects these ranges with -32005,
+    # so the watcher would retry forever and settle nothing.
+    settings = _testnet_settings()
+    adapter = build_adapter("bsc", settings)
+    assert isinstance(adapter, EvmAdapter)
+    assert adapter.rpc_url == BSC_TESTNET_RPC
     try:
         head = adapter.latest_block()
         assert head > 0
+        assert adapter.chain_id() == 97
         probe = "0x" + "ef52f7336197da52a5e7bf899019066539ac8cdb"
         body = httpx.post(
             BSC_TESTNET_RPC,
@@ -247,8 +264,20 @@ def test_live_bsc_testnet_serves_filtered_getlogs():
         adapter.close()
 
 
+def test_live_bsc_testnet_usdt_decimals_are_18():
+    # The 12-orders-of-magnitude footgun, read off the real contract through the
+    # adapter the watcher uses — not from a bare RPC call the code never makes.
+    adapter = build_adapter("bsc", _testnet_settings())
+    assert isinstance(adapter, EvmAdapter)
+    try:
+        assert adapter.token_decimals() == 18
+        assert adapter.spec.decimals == 18
+    finally:
+        adapter.close()
+
+
 @pytest.mark.parametrize("chain_key", ["bsc", "polygon", "ethereum"])
-def test_live_default_rpc_serves_a_watcher_scan(chain_key):
+def test_live_mainnet_default_rpc_serves_a_watcher_scan(chain_key):
     """The shipped default endpoint must answer the query the watcher makes.
 
     Both former defaults failed this: ``bsc-dataseed.binance.org`` answers
@@ -256,12 +285,13 @@ def test_live_default_rpc_serves_a_watcher_scan(chain_key):
     ``403 tenant disabled``. Neither raised at startup — the watcher simply
     never settled an invoice on that chain.
     """
-    settings = get_settings()
-    adapter = build_adapter(chain_key, settings)
+    adapter = build_adapter(chain_key, get_settings(network="mainnet"))
     assert isinstance(adapter, EvmAdapter)
     try:
         head = adapter.latest_block()
         assert head > 0
+        assert adapter.chain_id() == adapter.spec.chain_id
+        assert adapter.token_decimals() == adapter.spec.decimals
         # Exactly one watcher pass, at the chain's own width.
         adapter.fetch_transfers(
             ["0x000000000000000000000000000000000000dEaD"],
@@ -272,16 +302,9 @@ def test_live_default_rpc_serves_a_watcher_scan(chain_key):
         adapter.close()
 
 
-def test_live_bsc_testnet_usdt_decimals_are_18():
-    # The 12-orders-of-magnitude footgun, read off the real contract.
-    body = httpx.post(
-        BSC_TESTNET_RPC,
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "eth_call",
-            "params": [{"to": BSC_TESTNET_USDT, "data": "0x313ce567"}, "latest"],
-        },
-        timeout=30,
-    ).json()
-    assert int(body["result"], 16) == 18
+def test_live_testnet_profile_refuses_to_guess_a_missing_contract():
+    # Sepolia and Amoy have no canonical USDT. An empty contract must fail loudly
+    # rather than silently watch nothing.
+    settings = _testnet_settings(evm_xpub_polygon="xpub-not-used")
+    with pytest.raises(ChainError, match="PAYMENTS_CONTRACT_POLYGON"):
+        build_adapter("polygon", settings)

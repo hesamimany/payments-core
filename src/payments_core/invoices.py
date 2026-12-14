@@ -15,9 +15,9 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .config import CHAINS, Settings
+from .config import ChainSpec, Settings, spec_for
 from .db import write_transaction
-from .derivation import derive_address, normalise_address
+from .derivation import derive_address
 from .models import (
     AddressLease,
     AddressState,
@@ -40,6 +40,7 @@ class InvoiceView:
     id: str
     status: str
     chain: str
+    network: str
     asset: str
     address: str
     expected_atoms: int
@@ -71,14 +72,18 @@ def _audit(
 
 def _allocate_lease(session: Session, settings: Settings, chain_key: str) -> AddressLease:
     """Row-locked lease allocation — two invoices can never share an address."""
-    spec = CHAINS[chain_key]
+    spec = settings.spec_for(chain_key)
     xpub = settings.xpub_for(chain_key)
     if not xpub:
         raise InvoiceError(f"no xpub configured for chain {chain_key!r}")
 
     stmt = (
         select(AddressLease)
-        .where(AddressLease.chain == chain_key, AddressLease.state == AddressState.FREE.value)
+        .where(
+            AddressLease.network == settings.network,
+            AddressLease.chain == chain_key,
+            AddressLease.state == AddressState.FREE.value,
+        )
         .order_by(AddressLease.derivation_index)
         .limit(1)
     )
@@ -97,11 +102,14 @@ def _allocate_lease(session: Session, settings: Settings, chain_key: str) -> Add
 
     # Fresh-derivation chains: mint the next index under a lock.
     max_index = session.execute(
-        select(func.max(AddressLease.derivation_index)).where(AddressLease.chain == chain_key)
+        select(func.max(AddressLease.derivation_index)).where(
+            AddressLease.network == settings.network, AddressLease.chain == chain_key
+        )
     ).scalar()
     next_index = 0 if max_index is None else int(max_index) + 1
     lease = AddressLease(
         chain=chain_key,
+        network=settings.network,
         address=derive_address(xpub, chain_key, next_index),
         derivation_index=next_index,
         state=AddressState.FREE.value,
@@ -128,7 +136,9 @@ def seed_pool(
 
     existing = set(
         session.execute(
-            select(AddressLease.derivation_index).where(AddressLease.chain == chain_key)
+            select(AddressLease.derivation_index).where(
+                AddressLease.network == settings.network, AddressLease.chain == chain_key
+            )
         ).scalars()
     )
     created: list[str] = []
@@ -139,6 +149,7 @@ def seed_pool(
         session.add(
             AddressLease(
                 chain=chain_key,
+                network=settings.network,
                 address=address,
                 derivation_index=index,
                 state=AddressState.FREE.value,
@@ -162,9 +173,14 @@ def create_invoice(
     ttl_seconds: int | None = None,
 ) -> Invoice:
     """Create an invoice and bind an address to it atomically."""
-    if chain not in CHAINS:
-        raise InvoiceError(f"unknown chain {chain!r}")
-    spec = CHAINS[chain]
+    if chain not in settings.chains():
+        raise InvoiceError(f"unknown chain {chain!r} on {settings.network}")
+    spec = settings.spec_for(chain)
+    if not spec.has_contract:
+        raise InvoiceError(
+            f"no token contract configured for {chain} on {settings.network}; "
+            f"set PAYMENTS_CONTRACT_{chain.upper()}"
+        )
     expected_atoms = compute_amount_atoms(amount, spec.decimals)
     if expected_atoms <= 0:
         raise InvoiceError("invoice amount must be positive")
@@ -179,6 +195,7 @@ def create_invoice(
             bot_id=bot_id,
             user_id=user_id,
             chain=chain,
+            network=settings.network,
             asset=spec.asset,
             expected_atoms=expected_atoms,
             address=lease.address,
@@ -197,6 +214,7 @@ def create_invoice(
             invoice_id=invoice.id,
             detail={
                 "chain": chain,
+                "network": settings.network,
                 "expected_atoms": expected_atoms,
                 "address": lease.address,
                 "bot_id": bot_id,
@@ -206,11 +224,14 @@ def create_invoice(
 
 
 def to_view(session: Session, invoice: Invoice) -> InvoiceView:
-    spec = CHAINS[invoice.chain]
+    # Resolved from the invoice's own network, not current settings: flipping
+    # PAYMENTS_NETWORK must not re-point a live invoice at a test token.
+    spec = spec_for(invoice.chain, invoice.network)
     return InvoiceView(
         id=invoice.id,
         status=invoice.status,
         chain=invoice.chain,
+        network=invoice.network,
         asset=invoice.asset,
         address=invoice.address,
         expected_atoms=invoice.expected_atoms,
@@ -219,13 +240,17 @@ def to_view(session: Session, invoice: Invoice) -> InvoiceView:
         received_human=format_amount(invoice.received_atoms, spec.decimals),
         expires_at=invoice.expires_at,
         is_open=invoice.is_open,
-        amount_uri=payment_uri(invoice.chain, invoice.address, spec.asset),
+        amount_uri=payment_uri(spec, invoice.address),
     )
 
 
-def payment_uri(chain: str, address: str, asset: str = "USDT") -> str:
-    """Best-effort wallet deep link. Falls back to the bare address."""
-    spec = CHAINS[chain]
+def payment_uri(spec: ChainSpec, address: str) -> str:
+    """Best-effort wallet deep link. Falls back to the bare address.
+
+    Takes the spec rather than a chain name: the contract address embedded here
+    is what the payer's wallet will send, so it must be the contract of the
+    network the invoice was created on.
+    """
     if spec.kind == "tron":
         return f"tron:{address}?token={spec.contract}"
     return f"ethereum:{address}@1?address={address}&token={spec.contract}"
@@ -265,12 +290,14 @@ def expire_due_invoices(session: Session, settings: Settings) -> int:
 
 
 def _release_lease(session: Session, invoice: Invoice) -> None:
+    # Match on the binding, not on the address string. The lease stores the
+    # checksummed EVM address while normalise_address() lower-cases it, so an
+    # address comparison never matched on EVM — every expired or cancelled EVM
+    # invoice leaked its address as ASSIGNED forever.
     lease = session.execute(
         select(AddressLease).where(
-            AddressLease.chain == invoice.chain,
-            AddressLease.address == normalise_address(invoice.chain, invoice.address)
-            if CHAINS[invoice.chain].kind == "evm"
-            else AddressLease.address == invoice.address,
+            AddressLease.network == invoice.network,
+            AddressLease.invoice_id == invoice.id,
         )
     ).scalar_one_or_none()
     if lease is None:
@@ -291,12 +318,16 @@ def cancel_invoice(session: Session, invoice_id: str, *, actor: str = "bot") -> 
     return True
 
 
-def list_open_invoices(session: Session, chain: str | None = None) -> list[Invoice]:
+def list_open_invoices(
+    session: Session, chain: str | None = None, *, network: str | None = None
+) -> list[Invoice]:
     stmt = select(Invoice).where(
         Invoice.status.in_([InvoiceStatus.PENDING.value, InvoiceStatus.PARTIAL.value])
     )
     if chain:
         stmt = stmt.where(Invoice.chain == chain)
+    if network:
+        stmt = stmt.where(Invoice.network == network)
     return list(session.execute(stmt).scalars())
 
 

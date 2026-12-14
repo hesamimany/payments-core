@@ -489,6 +489,69 @@ def test_tron_never_sends_the_trongrid_key_to_the_feed():
     assert seen == [None]
 
 
+@respx.mock
+def test_tron_sends_the_feed_key_only_to_the_feed():
+    # Two providers, two credentials: the Tronscan key must not reach TronGrid.
+    grid_headers: list[str | None] = []
+    feed_headers: list[str | None] = []
+
+    def feed_handler(request: httpx.Request) -> httpx.Response:
+        feed_headers.append(request.headers.get("TRON-PRO-API-KEY"))
+        return _feed([_feed_row()])
+
+    def grid_handler(request: httpx.Request) -> httpx.Response:
+        grid_headers.append(request.headers.get("TRON-PRO-API-KEY"))
+        return httpx.Response(200, json=_receipt())
+
+    _mock_head()
+    respx.get(f"{FEED}/api/token_trc20/transfers").mock(side_effect=feed_handler)
+    respx.post(f"{TG}/wallet/gettransactioninfobyid").mock(side_effect=grid_handler)
+
+    adapter = TronAdapter(TRON, TG, "grid-key", api_base=FEED, api_key_feed="feed-key")
+    adapter.fetch_transfers([TRON_INVOICE], 0, 1000)
+
+    assert feed_headers == ["feed-key"]
+    assert grid_headers == ["grid-key"]
+
+
+@respx.mock
+def test_tron_retries_a_rate_limited_feed(monkeypatch):
+    # Tronscan suspends anonymous callers at 3 rps. A single 429 must not abort
+    # the whole pass, and the retry must be bounded.
+    sleeps: list[float] = []
+    monkeypatch.setattr("payments_core.chains.tron.time.sleep", sleeps.append)
+
+    _mock_head()
+    respx.get(f"{FEED}/api/token_trc20/transfers").mock(
+        side_effect=[
+            httpx.Response(429, text='{"Error":"request rate exceeded"}'),
+            _feed([_feed_row()]),
+        ]
+    )
+    respx.post(f"{TG}/wallet/gettransactioninfobyid").mock(
+        return_value=httpx.Response(200, json=_receipt())
+    )
+
+    adapter = TronAdapter(TRON, TG, api_base=FEED)
+    transfers = adapter.fetch_transfers([TRON_INVOICE], 0, 1000)
+    assert len(transfers) == 1
+    assert len(sleeps) == 1
+
+
+@respx.mock
+def test_tron_gives_up_after_the_bounded_retries(monkeypatch):
+    monkeypatch.setattr("payments_core.chains.tron.time.sleep", lambda _s: None)
+
+    _mock_head()
+    respx.get(f"{FEED}/api/token_trc20/transfers").mock(
+        return_value=httpx.Response(429, text='{"Error":"request rate exceeded"}')
+    )
+
+    adapter = TronAdapter(TRON, TG, api_base=FEED)
+    with pytest.raises(ChainError, match="rate-limited"):
+        adapter.fetch_transfers([TRON_INVOICE], 0, 1000)
+
+
 def test_chain_registry_decimals_are_correct():
     # The BSC/BEP20 18-decimal trap, asserted explicitly.
     assert CHAINS["bsc"].decimals == 18

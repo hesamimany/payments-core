@@ -10,6 +10,11 @@ Design invariants worth stating once:
   share an address. A shared address makes payment attribution a guess.
 * ``audit_log`` is append-only. Nothing in this package updates or deletes it.
 * No private keys, seeds, or xprvs are ever stored in this schema.
+* ``network`` is on every money-bearing row. The same chain name exists on
+  mainnet and testnet with a *different* token contract, so a row that does not
+  record its network resolves to the wrong asset as soon as configuration
+  changes. It also scopes ``chain_cursor``: a mainnet cursor (block 139M) is
+  meaningless as a testnet cursor, and reusing it silently skips the window.
 """
 
 from __future__ import annotations
@@ -74,6 +79,9 @@ class Invoice(Base):
     bot_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     chain: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    network: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="mainnet", server_default="mainnet", index=True
+    )
     asset: Mapped[str] = mapped_column(String(16), nullable=False, default="USDT")
 
     expected_atoms: Mapped[int] = mapped_column(AtomAmount, nullable=False)
@@ -99,7 +107,7 @@ class Invoice(Base):
 
     __table_args__ = (
         Index("ix_invoice_status_expiry", "status", "expires_at"),
-        Index("ix_invoice_chain_address", "chain", "address"),
+        Index("ix_invoice_chain_address", "network", "chain", "address"),
     )
 
     @property
@@ -133,6 +141,9 @@ class PaymentEvent(Base):
         ForeignKey("invoice.id", ondelete="CASCADE"), nullable=False, index=True
     )
     chain: Mapped[str] = mapped_column(String(16), nullable=False)
+    network: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="mainnet", server_default="mainnet"
+    )
     tx_id: Mapped[str] = mapped_column(String(128), nullable=False)
     log_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
@@ -155,7 +166,11 @@ class PaymentEvent(Base):
     __table_args__ = (
         # The idempotency guarantee. A replayed or double-submitted transfer
         # cannot produce a second credit, on any dialect.
-        UniqueConstraint("chain", "tx_id", "log_index", name="uq_payment_event_chain_tx"),
+        # Widened by network, never narrowed: the same transaction hash on
+        # mainnet and testnet is genuinely two different payments.
+        UniqueConstraint(
+            "network", "chain", "tx_id", "log_index", name="uq_payment_event_chain_tx"
+        ),
         Index("ix_payment_event_state_block", "state", "block_number"),
     )
 
@@ -167,7 +182,10 @@ class AddressLease(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     chain: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
-    address: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    network: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="mainnet", server_default="mainnet", index=True
+    )
+    address: Mapped[str] = mapped_column(String(64), nullable=False)
     derivation_index: Mapped[int] = mapped_column(Integer, nullable=False)
     state: Mapped[str] = mapped_column(
         String(16), nullable=False, default=AddressState.FREE.value, index=True
@@ -178,7 +196,12 @@ class AddressLease(Base):
     swept_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
     __table_args__ = (
-        UniqueConstraint("chain", "derivation_index", name="uq_lease_chain_index"),
+        UniqueConstraint("network", "chain", "derivation_index", name="uq_lease_chain_index"),
+        # Scoped per chain, not globally: every EVM chain shares one address
+        # space, so index 0 of a shared xpub is the *same* address on BSC and
+        # Polygon. A global unique constraint made enabling two EVM chains on
+        # one xpub fail on the second chain's first lease.
+        UniqueConstraint("network", "chain", "address", name="uq_lease_chain_address"),
     )
 
 
@@ -188,6 +211,9 @@ class ChainCursor(Base):
     __tablename__ = "chain_cursor"
 
     chain: Mapped[str] = mapped_column(String(16), primary_key=True)
+    network: Mapped[str] = mapped_column(
+        String(16), primary_key=True, default="mainnet", server_default="mainnet"
+    )
     last_block: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     updated_at: Mapped[datetime] = mapped_column(
         UtcDateTime, default=utcnow, onupdate=utcnow
@@ -203,6 +229,9 @@ class SweepRecord(Base):
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
     chain: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    network: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="mainnet", server_default="mainnet"
+    )
     from_address: Mapped[str] = mapped_column(String(64), nullable=False)
     to_address: Mapped[str] = mapped_column(String(64), nullable=False)
     amount_atoms: Mapped[int] = mapped_column(AtomAmount, nullable=False)

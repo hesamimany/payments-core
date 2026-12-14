@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .chains import ChainAdapter, ChainError, build_adapter
-from .config import CHAINS, Settings
+from .config import Settings
 from .db import make_engine, make_session_factory, write_transaction
 from .derivation import normalise_address
 from .invoices import expire_due_invoices, list_open_invoices
@@ -50,14 +50,24 @@ class Watcher:
         return self._adapters[chain_key]
 
     # -- cursor ------------------------------------------------------------
+    # Keyed by (network, chain): a mainnet cursor is meaningless as a testnet
+    # cursor, and reusing it would scan from a block number the testnet head has
+    # not reached (or skip the window entirely).
+    def _key(self, chain: str) -> dict[str, str]:
+        # Dict form, not a tuple: the composite primary key is (chain, network)
+        # in declaration order, and a positional tuple silently misses.
+        return {"chain": chain, "network": self.settings.network}
+
     def _read_cursor(self, session: Session, chain: str) -> int | None:
-        row = session.get(ChainCursor, chain)
+        row = session.get(ChainCursor, self._key(chain))
         return None if row is None else row.last_block
 
     def _write_cursor(self, session: Session, chain: str, block: int) -> None:
-        row = session.get(ChainCursor, chain)
+        row = session.get(ChainCursor, self._key(chain))
         if row is None:
-            session.add(ChainCursor(chain=chain, last_block=block))
+            session.add(
+                ChainCursor(network=self.settings.network, chain=chain, last_block=block)
+            )
         elif block > row.last_block:
             row.last_block = block
             row.updated_at = utcnow()
@@ -65,14 +75,18 @@ class Watcher:
     # -- one pass ----------------------------------------------------------
     def poll_chain(self, chain_key: str) -> dict[str, int]:
         """One polling pass for one chain. Returns counters for observability."""
-        spec = CHAINS[chain_key]
+        spec = self.settings.spec_for(chain_key)
         adapter = self.adapter(chain_key)
         counters = {"invoices": 0, "transfers": 0, "settled": 0}
 
         head = adapter.latest_block()
 
         with self.sessions() as session:
-            open_invoices = list_open_invoices(session, chain_key)
+            # Scoped to this network: a testnet invoice must never be settled by
+            # a mainnet scan, and vice versa.
+            open_invoices = list_open_invoices(
+                session, chain_key, network=self.settings.network
+            )
 
             if not open_invoices:
                 with write_transaction(session):
@@ -150,6 +164,7 @@ class Watcher:
             settled = list(
                 session.execute(
                     select(Invoice).where(
+                        Invoice.network == self.settings.network,
                         Invoice.chain == chain_key,
                         Invoice.status.in_(
                             [InvoiceStatus.PAID.value, InvoiceStatus.OVERPAID.value]
@@ -190,11 +205,26 @@ class Watcher:
         chains = self.settings.enabled_chains()
         if not chains:
             raise ChainError("no chains enabled — set at least one xpub in the environment")
+        missing = self.settings.missing_contracts()
+        if missing:
+            raise ChainError(
+                "no token contract configured for "
+                + ", ".join(f"{c} (set PAYMENTS_CONTRACT_{c.upper()})" for c in missing)
+            )
+        # Loud, every start: pointing a testnet build at mainnet endpoints is
+        # the expensive direction of this mistake, and it is invisible in logs
+        # that only ever say "bsc".
         log.info(
-            "watcher starting: chains=%s interval=%ss",
+            "watcher starting: network=%s chains=%s interval=%ss",
+            self.settings.network.upper(),
             chains,
             self.settings.poll_interval_seconds,
         )
+        if self.settings.is_testnet():
+            log.warning(
+                "TESTNET MODE: tokens are worthless; contracts are the testnet "
+                "registry, not mainnet USDT"
+            )
 
         iteration = 0
         while not self._stop:

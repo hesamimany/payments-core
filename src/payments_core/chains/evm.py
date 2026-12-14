@@ -198,6 +198,17 @@ class EvmAdapter(ChainAdapter):
     def latest_block(self) -> int:
         return _hex_to_int(str(self._rpc("eth_blockNumber", [])))
 
+    def chain_id(self) -> int:
+        """EIP-155 chain id. Used to prove an endpoint is the network you meant."""
+        return _hex_to_int(str(self._rpc("eth_chainId", [])))
+
+    def token_decimals(self) -> int:
+        """``decimals()`` read off the configured token contract."""
+        result = self._rpc("eth_call", [{"to": self.spec.contract, "data": "0x313ce567"}, "latest"])
+        if not isinstance(result, str) or not result.startswith("0x"):
+            raise ChainError(f"{self.chain}: decimals() returned {result!r}")
+        return _hex_to_int(result)
+
     def block_hash(self, block_number: int) -> str:
         result = self._rpc("eth_getBlockByNumber", [hex(block_number), False])
         if not isinstance(result, dict):

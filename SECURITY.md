@@ -36,6 +36,14 @@ one of these is rejected regardless of how convenient it is.
 11. **Addresses are normalised per chain, never generically.** EVM is
     case-insensitive; Tron base58 is not. Lower-casing a Tron address yields an
     invalid string, so a chain-agnostic `.lower()` in shared code is a bug.
+12. **A row that carries money records the network it belongs to.** Mainnet and
+    testnet share chain *names* but not token contracts. Resolving an invoice's
+    contract from current settings lets one config change re-point a live invoice
+    at a worthless token. Specs are resolved from `invoice.network`.
+13. **An empty token contract is refused, not ignored.** It matches no transfer,
+    so a chain enabled without one scans forever and settles nothing, silently.
+14. **Credentials are per provider.** The TronGrid key and the Tronscan key are
+    separate settings and separate HTTP clients; neither is sent to the other.
 
 ## Handling secrets
 

@@ -36,7 +36,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .chains.base import Transfer
-from .config import CHAINS, Settings
+from .config import Settings, spec_for
 from .db import write_transaction
 from .derivation import normalise_address
 from .models import (
@@ -93,6 +93,7 @@ def record_transfer(session: Session, invoice: Invoice, transfer: Transfer) -> P
         "id": str(uuid.uuid4()),
         "invoice_id": invoice.id,
         "chain": transfer.chain,
+        "network": invoice.network,
         "tx_id": transfer.tx_id,
         "log_index": transfer.log_index,
         "from_address": normalise_address(transfer.chain, transfer.from_address),
@@ -112,7 +113,9 @@ def record_transfer(session: Session, invoice: Invoice, transfer: Transfer) -> P
         stmt = (
             pg_insert(PaymentEvent)
             .values(**values)
-            .on_conflict_do_nothing(index_elements=["chain", "tx_id", "log_index"])
+            .on_conflict_do_nothing(
+                index_elements=["network", "chain", "tx_id", "log_index"]
+            )
         )
     else:
         from sqlalchemy.dialects.sqlite import insert as lite_insert
@@ -120,7 +123,9 @@ def record_transfer(session: Session, invoice: Invoice, transfer: Transfer) -> P
         stmt = (
             lite_insert(PaymentEvent)
             .values(**values)
-            .on_conflict_do_nothing(index_elements=["chain", "tx_id", "log_index"])
+            .on_conflict_do_nothing(
+                index_elements=["network", "chain", "tx_id", "log_index"]
+            )
         )
 
     result = session.execute(stmt)
@@ -154,7 +159,7 @@ def recompute_invoice(
 ) -> CreditResult:
     """Derive invoice status from its event set. Safe to call repeatedly."""
     now = now or utcnow()
-    spec = CHAINS[invoice.chain]
+    spec = spec_for(invoice.chain, invoice.network)
     old_status = invoice.status
 
     confirmed_atoms = _sum_events(session, invoice.id, confirmed_only=True)
@@ -284,7 +289,7 @@ def apply_transfers(
             event = record_transfer(session, invoice, transfer)
             if event is None:
                 continue
-            if event.confirmations >= CHAINS[invoice.chain].confirmations:
+            if event.confirmations >= spec_for(invoice.chain, invoice.network).confirmations:
                 event.state = EventState.CONFIRMED.value
                 event.confirmed_at = utcnow()
                 _audit(
@@ -325,7 +330,7 @@ def promote_confirmations(
             if observed is None:
                 continue
             event.confirmations = observed.confirmations
-            if observed.confirmations >= CHAINS[invoice.chain].confirmations:
+            if observed.confirmations >= spec_for(invoice.chain, invoice.network).confirmations:
                 event.state = EventState.CONFIRMED.value
                 event.confirmed_at = utcnow()
                 changed = True

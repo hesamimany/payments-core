@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..config import CHAINS, ChainSpec, Settings
+from ..config import ChainSpec, Settings
 from .base import ChainAdapter, ChainError, Transfer
 from .evm import EvmAdapter
 from .tron import TronAdapter
@@ -15,9 +15,16 @@ def build_adapter(
     max_block_range: int | None = None,
     transport: object | None = None,
 ) -> ChainAdapter:
-    if chain_key not in CHAINS:
-        raise ChainError(f"unknown chain {chain_key!r}")
-    spec: ChainSpec = CHAINS[chain_key]
+    if chain_key not in settings.chains():
+        raise ChainError(f"unknown chain {chain_key!r} on {settings.network}")
+    spec: ChainSpec = settings.spec_for(chain_key)
+    if not spec.has_contract:
+        # An empty contract matches no transfer, so the watcher would scan
+        # forever and settle nothing — silently.
+        raise ChainError(
+            f"{chain_key}: no token contract for {settings.network}; "
+            f"set PAYMENTS_CONTRACT_{chain_key.upper()}"
+        )
     rpc = settings.rpc_for(chain_key)
 
     if spec.kind == "tron":
@@ -26,7 +33,8 @@ def build_adapter(
             rpc,
             settings.trongrid_api_key,
             transport=transport,  # type: ignore[arg-type]
-            api_base=settings.tronscan,
+            api_base=settings.tronscan_for(chain_key),
+            api_key_feed=settings.tronscan_api_key,
         )
     # Explicit argument > settings override > the chain's registry default.
     return EvmAdapter(

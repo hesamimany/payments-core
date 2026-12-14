@@ -39,6 +39,44 @@ payments-core seed-pool --chain tron --start-index 0 --count 10
 payments-core watch
 ```
 
+## mainnet vs testnet
+
+`PAYMENTS_NETWORK` selects a whole registry, not just endpoints:
+
+| | mainnet | testnet |
+|---|---|---|
+| Tron | `TR7NHqjeK…` @ `api.trongrid.io` | `TXYZopYRdj…` (Nile) @ `nile.trongrid.io` |
+| BSC | `0x55d39832…` (18 dec), chain 56 | `0x337610d2…` (18 dec), chain 97 |
+| Polygon | `0xc2132D05…`, chain 137 | no canonical token — supply one, chain 80002 |
+| Ethereum | `0xdAC17F95…`, chain 1 | no canonical token — supply one, chain 11111111 |
+
+Decimals and confirmation counts are identical on both networks on purpose: the
+testnet rung has to exercise the same arithmetic and the same confirmation path,
+or it hides the bug it exists to catch.
+
+A testnet with no canonical USDT (Sepolia, Amoy) must be given a contract —
+deploy a throwaway ERC20 with `decimals() == 6` and an open mint, then set
+`PAYMENTS_CONTRACT_POLYGON` / `PAYMENTS_CONTRACT_ETHEREUM`. Starting with the
+chain enabled and no contract is refused, because an empty contract matches no
+transfer: the watcher would scan forever and settle nothing, silently.
+
+**Every money-bearing row records its network.** Invoices, payment events, leases,
+cursors and sweep records carry `network`. That is what stops a config change
+from re-pointing a live mainnet invoice at a worthless test token, and it keeps a
+mainnet cursor (~139M blocks) from being reused as a testnet one.
+
+Before pointing anything at a network, run the preflight:
+
+```bash
+payments-core doctor
+```
+
+It prints the resolved contract, endpoint and head per enabled chain, verifies
+the endpoint's `chain_id` against the registry, reads `decimals()` off the real
+contract, and runs one real `eth_getLogs` at the chain's own width. It exits
+non-zero on any mismatch — including the expensive one, a testnet build pointed
+at a mainnet endpoint (`chain_id 56, expected 97`).
+
 ## Choosing an RPC endpoint
 
 An endpoint being reachable says nothing about whether it can serve the query
@@ -69,6 +107,20 @@ automatically when a node refuses a range, honouring a retry hint if the node
 gives one. If it has to shrink to the 10-block floor, it raises instead of
 retrying forever — a watcher that cannot scan must not look idle.
 
+### Tronscan rate limits
+
+The Tron discovery feed is `apilist.tronscanapi.com` (mainnet) /
+`nileapi.tronscan.org` (Nile). Anonymous callers get 3 requests/second and are
+**suspended** on breach — observed HTTP 429 with suspensions of 5 to 120 seconds.
+The adapter makes one feed request per address per page, so a pool of addresses
+trips this quickly.
+
+- Set `PAYMENTS_TRONSCAN_API_KEY` for anything beyond a handful of addresses.
+- A 429 is retried a bounded number of times (honouring `Retry-After`, capped at
+  5s); if it still fails the pass raises and the loop retries next cycle.
+- `payments-core doctor` deliberately makes a real feed request, so running it in
+  a tight loop is itself enough to trigger a suspension.
+
 ## Why Tron uses a pool and EVM does not
 
 Creating an EVM address is free — it is just a number. Creating a *usable* Tron
@@ -78,6 +130,38 @@ sent to an unactivated address leaves the payer unable to be credited cleanly.
 So: EVM derives a fresh address per invoice (perfect privacy, zero cost); Tron
 leases from a pre-activated pool. A pooled address returns to `FREE` only after
 the sweeper has emptied it — never while it still holds a payer's money.
+
+## Schema changes
+
+There is no migration tool: `init_schema` runs `CREATE TABLE IF NOT EXISTS`, so it
+creates missing tables and **never alters an existing one**. Adding a column to a
+live database is a manual, reviewed step.
+
+The network columns are such a change. On a database created before they existed,
+apply the equivalent of:
+
+```sql
+ALTER TABLE invoice       ADD COLUMN network VARCHAR(16) NOT NULL DEFAULT 'mainnet';
+ALTER TABLE payment_event ADD COLUMN network VARCHAR(16) NOT NULL DEFAULT 'mainnet';
+ALTER TABLE address_lease ADD COLUMN network VARCHAR(16) NOT NULL DEFAULT 'mainnet';
+ALTER TABLE sweep_record  ADD COLUMN network VARCHAR(16) NOT NULL DEFAULT 'mainnet';
+
+ALTER TABLE chain_cursor  ADD COLUMN network VARCHAR(16) NOT NULL DEFAULT 'mainnet';
+ALTER TABLE chain_cursor  DROP CONSTRAINT chain_cursor_pkey,
+                          ADD PRIMARY KEY (network, chain);
+
+ALTER TABLE payment_event DROP CONSTRAINT uq_payment_event_chain_tx,
+                          ADD CONSTRAINT uq_payment_event_chain_tx
+                          UNIQUE (network, chain, tx_id, log_index);
+
+ALTER TABLE address_lease DROP CONSTRAINT uq_lease_chain_index,
+                          ADD CONSTRAINT uq_lease_chain_index
+                          UNIQUE (network, chain, derivation_index);
+```
+
+Existing rows default to `mainnet`, which is correct for anything created before
+the split. Verify with `payments-core doctor` and one watcher pass before trusting
+it: a wrong constraint on `payment_event` is the one that breaks idempotency.
 
 ## The sweep
 

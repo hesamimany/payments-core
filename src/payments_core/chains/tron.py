@@ -32,6 +32,8 @@ which is the exchange norm for TRC20).
 
 from __future__ import annotations
 
+import time
+
 import httpx
 from bip_utils import Base58Decoder
 
@@ -45,6 +47,14 @@ _RECEIPT_CACHE_MAX = 2048
 
 _TRON_ADDR_PREFIX = 0x41
 _TRON_ADDR_CHECKSUM = 4
+
+# Tronscan rate-limits anonymous callers at 3 requests/second and suspends the
+# caller on breach (observed: HTTP 429, "allowed_rps(3)", suspended 5-120s). The
+# adapter issues one feed request per address per page, so a pool of addresses
+# can trip it. A single 429 must not abort the whole pass — but the retry has to
+# stay bounded, or a suspended caller spins against the limiter.
+_FEED_RETRIES = 2
+_FEED_BACKOFF_SECONDS = (1.0, 3.0)
 
 
 def _base58_to_hex20(address: str) -> str:
@@ -84,6 +94,7 @@ class TronAdapter(ChainAdapter):
         timeout: float = 20.0,
         transport: httpx.BaseTransport | None = None,
         api_base: str = "https://apilist.tronscanapi.com",
+        api_key_feed: str | None = None,
     ) -> None:
         super().__init__(spec, rpc_url, api_key)
         self.api_base = api_base.rstrip("/")
@@ -91,12 +102,12 @@ class TronAdapter(ChainAdapter):
         if api_key:
             grid_headers["TRON-PRO-API-KEY"] = api_key
         self._client = httpx.Client(timeout=timeout, headers=grid_headers, transport=transport)
-        # The Tronscan feed is a third party: never send the TronGrid key to it.
-        self._feed = httpx.Client(
-            timeout=timeout,
-            headers={"accept": "application/json"},
-            transport=transport,
-        )
+        # Two different providers, two different keys. Sending one to the other
+        # would leak the credential to a third party.
+        feed_headers = {"accept": "application/json"}
+        if api_key_feed:
+            feed_headers["TRON-PRO-API-KEY"] = api_key_feed
+        self._feed = httpx.Client(timeout=timeout, headers=feed_headers, transport=transport)
         self._receipts: dict[str, dict[str, object]] = {}
 
     # -- transport ---------------------------------------------------------
@@ -114,16 +125,38 @@ class TronAdapter(ChainAdapter):
         return body
 
     def _feed_get(self, path: str, params: dict[str, str | int]) -> dict[str, object]:
-        try:
-            resp = self._feed.get(f"{self.api_base}{path}", params=params)
-        except httpx.HTTPError as exc:
-            raise ChainError(f"tron: transfer feed transport failure: {exc}") from exc
-        if resp.status_code != 200:
-            raise ChainError(f"tron: transfer feed HTTP {resp.status_code}: {resp.text[:200]}")
-        body = resp.json()
-        if not isinstance(body, dict):
-            raise ChainError("tron: transfer feed returned an unexpected shape")
-        return body
+        last = ""
+        for attempt in range(_FEED_RETRIES + 1):
+            try:
+                resp = self._feed.get(f"{self.api_base}{path}", params=params)
+            except httpx.HTTPError as exc:
+                raise ChainError(f"tron: transfer feed transport failure: {exc}") from exc
+
+            if resp.status_code == 429:
+                last = resp.text[:200]
+                if attempt >= _FEED_RETRIES:
+                    break
+                # Honour the server's own advice when it gives any, capped so a
+                # long suspension does not block the watcher's whole loop.
+                delay = _FEED_BACKOFF_SECONDS[min(attempt, len(_FEED_BACKOFF_SECONDS) - 1)]
+                retry_after = resp.headers.get("retry-after")
+                if retry_after and retry_after.isdigit():
+                    delay = min(float(retry_after), 5.0)
+                time.sleep(delay)
+                continue
+
+            if resp.status_code != 200:
+                raise ChainError(f"tron: transfer feed HTTP {resp.status_code}: {resp.text[:200]}")
+            body = resp.json()
+            if not isinstance(body, dict):
+                raise ChainError("tron: transfer feed returned an unexpected shape")
+            return body
+
+        raise ChainError(
+            f"tron: transfer feed rate-limited after {_FEED_RETRIES + 1} attempts "
+            f"(HTTP 429: {last}). Set PAYMENTS_TRONSCAN_API_KEY, or reduce the "
+            "number of pool addresses scanned per pass."
+        )
 
     # -- ChainAdapter ------------------------------------------------------
     def latest_block(self) -> int:
