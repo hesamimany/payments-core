@@ -4,10 +4,12 @@ name: Docs
 # Pages. `mkdocs build --strict` runs first, so a broken internal link or a page
 # missing from the nav fails the build instead of shipping a half-empty site.
 #
-# Pages on a PRIVATE repository requires a paid GitHub plan. When Pages is not
-# available the build still runs (the strict build is the useful part) and the
-# deploy is skipped with a warning rather than failing the whole run. The built
-# site is uploaded as an artifact so it can be inspected or hosted elsewhere.
+# Two artifacts are uploaded on purpose:
+#   * `github-pages` — the tarball layout `actions/deploy-pages` requires. A plain
+#     artifact cannot be deployed ("content does not contain any hard links,
+#     symlinks..."), so this one is not optional.
+#   * `docs-site` — the same files as a normal artifact, so the site can be
+#     inspected or hosted elsewhere when Pages is unavailable.
 
 on:
   push:
@@ -62,9 +64,15 @@ jobs:
       - name: Warn if Pages is unavailable
         if: steps.pages.outcome != 'success'
         run: |
-          echo "::warning title=GitHub Pages unavailable::The site built successfully but was not deployed. Pages needs to be enabled (Settings -> Pages -> Source: GitHub Actions) and, on a private repository, a plan that includes Pages. See the docs section of the README for alternative hosts."
+          echo "::warning title=GitHub Pages unavailable::The site built successfully but was not deployed. Enable Pages in Settings -> Pages -> Source: GitHub Actions. On a private repository this needs a plan that includes Pages."
 
-      - uses: actions/upload-artifact@v4
+      - name: Package for Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Upload a plain copy for inspection
+        uses: actions/upload-artifact@v4
         with:
           name: docs-site
           path: site
@@ -77,12 +85,5 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: docs-site
-          path: site
-
       - id: deployment
         uses: actions/deploy-pages@v4
-        with:
-          artifact_name: docs-site
