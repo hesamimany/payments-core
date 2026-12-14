@@ -80,6 +80,23 @@ worthless tokens as money.
 registry on every transfer. Symbol and name are never consulted. Tested in
 `test_tron_ignores_other_token_contracts`.
 
+### T7a — Two bots, one payment
+Bots are deployed one per database, so nothing in the schema prevents two of them
+from handing out the same address: each bot's lease table starts empty and each
+derives index 0 from the shared xpub. Both watchers then scan that address, and a
+single transfer settles an invoice in *both* databases — two customers granted
+access for one payment, with no error and no way to notice from either bot's logs.
+*Mitigation:* `PAYMENTS_DERIVATION_OFFSET` gives each bot a disjoint block of the
+index space; `doctor` and the watcher print the namespace on every start. The
+collision is asserted, deliberately, in
+`test_two_bots_with_the_same_namespace_hand_out_the_same_address` so the reason
+for the rule cannot be lost, and the prevention in
+`test_two_bots_on_one_xpub_do_not_settle_each_other_s_invoices`.
+
+*Residual:* this is a configuration rule, not a database constraint. A bot given
+the wrong offset still collides. Per-bot account xpubs (`m/44'/60'/1'`, `/2'`)
+partition one level higher and are the recommended setup for more than two bots.
+
 ### T7b — Money on chain, invoice never settles
 A payment that the watcher observes before it reaches the confirmation threshold
 must settle when it crosses it. If the promotion path drops already-recorded

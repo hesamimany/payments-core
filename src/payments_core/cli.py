@@ -176,8 +176,20 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
 
     settings = get_settings()
     problems: list[str] = []
+    print(f"bot       {settings.bot_id}")
     print(f"network   {settings.network.upper()}")
     print(f"db        {settings.db_url}")
+    # An operator with several bots needs to see, at a glance, that no two share
+    # an address namespace. Nothing can check the other bots' databases, so this
+    # is the check.
+    print(f"namespace {settings.address_namespace()}")
+    if not settings.derivation_offset:
+        print(
+            "          WARNING: default namespace. If another bot shares this xpub,\n"
+            "          set PAYMENTS_DERIVATION_OFFSET to a disjoint base per bot\n"
+            "          (0, 100000, 200000, ...) — otherwise both hand out the same\n"
+            "          addresses and one payment settles an invoice in each database."
+        )
 
     enabled = settings.enabled_chains()
     if not enabled:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import signal
+import threading
 import time
 from datetime import timedelta
 
@@ -199,9 +200,20 @@ class Watcher:
         return orphaned
 
     # -- loop --------------------------------------------------------------
+    def request_stop(self) -> None:
+        """Ask the loop to finish its current pass and return.
+
+        Safe to call from any thread — this is how a bot that embeds the watcher
+        shuts it down, since it cannot send itself a signal.
+        """
+        self._stop = True
+
     def run_forever(self, *, max_iterations: int | None = None) -> None:
-        signal.signal(signal.SIGTERM, self._handle_stop)
-        signal.signal(signal.SIGINT, self._handle_stop)
+        # Only the main thread may install signal handlers; a bot that runs the
+        # watcher in a background thread must not crash on startup because of it.
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, self._handle_stop)
+            signal.signal(signal.SIGINT, self._handle_stop)
         chains = self.settings.enabled_chains()
         if not chains:
             raise ChainError("no chains enabled — set at least one xpub in the environment")
@@ -215,11 +227,22 @@ class Watcher:
         # the expensive direction of this mistake, and it is invisible in logs
         # that only ever say "bsc".
         log.info(
-            "watcher starting: network=%s chains=%s interval=%ss",
+            "watcher starting: bot=%s network=%s chains=%s interval=%ss namespace=%s",
+            self.settings.bot_id,
             self.settings.network.upper(),
             chains,
             self.settings.poll_interval_seconds,
+            self.settings.address_namespace(),
         )
+        if not self.settings.derivation_offset:
+            # Cannot be detected from here (each bot has its own database), so it
+            # is said out loud on every start instead of only in the docs.
+            log.info(
+                "address namespace is the default (indices 0+). If another bot "
+                "shares this xpub, set PAYMENTS_DERIVATION_OFFSET to a disjoint "
+                "base for each bot — otherwise both hand out the same addresses "
+                "and one payment settles an invoice in both databases."
+            )
         if self.settings.is_testnet():
             log.warning(
                 "TESTNET MODE: tokens are worthless; contracts are the testnet "

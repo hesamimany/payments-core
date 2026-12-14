@@ -48,7 +48,13 @@ one of these is rejected regardless of how convenient it is.
     means a different amount on every chain, because decimals differ. Convert
     through `spec.decimals` at the point of use, and reject superseded settings
     loudly rather than letting `extra="ignore"` drop them.
-16. **A transfer already recorded is refreshed, never skipped.** Skipping it
+16. **Every bot gets a disjoint address namespace.** Bots share a seed and
+    therefore an address space; a bot whose lease table starts empty derives
+    index 0, which on a shared xpub is the same address another bot hands out. One
+    payment then settles an invoice in both databases. `PAYMENTS_DERIVATION_OFFSET`
+    partitions it, and both `doctor` and the watcher say the namespace out loud at
+    startup because nothing can inspect another bot's database.
+17. **A transfer already recorded is refreshed, never skipped.** Skipping it
     froze its confirmation count, so a payment the watcher noticed before it was
     confirmed never settled — and nothing raised. Idempotency comes from the
     uniqueness constraint, not from ignoring what is already known.

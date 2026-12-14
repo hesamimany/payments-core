@@ -58,33 +58,46 @@ Python 3.11+. SQLite by default; PostgreSQL supported and tested
 
 ## Bots use it like this
 
+One bot = one database = one `Payments` instance. That is the whole contract:
+
 ```python
-from payments_core.db import make_engine, make_session_factory
-from payments_core.invoices import create_invoice, get_invoice, to_view
-from payments_core.config import get_settings
+from payments_core import Payments, get_settings
 
-settings = get_settings()
-engine = make_engine(settings.db_url)
-Sessions = make_session_factory(engine)
+pay = Payments(get_settings()).init()   # own DB, own bot_id, own namespace
+pay.start_watcher()                     # daemon thread inside the bot process
 
-# in a handler
-with Sessions() as session:
-    invoice = create_invoice(
-        session, settings,
-        bot_id="mybot", user_id=str(message.from_user.id),
-        chain="tron", amount="9.99", reference="plan-pro",
-    )
-    view = to_view(session, invoice)
-    await message.answer(
-        f"Send exactly {view.expected_human} {view.asset} to:\n"
-        f"`{view.address}`\n\nExpires in 30 minutes."
-    )
+# in a handler (do DB work off the event loop)
+view = await asyncio.to_thread(
+    pay.create_invoice, user_id=str(user.id), chain="tron", amount="9.99"
+)
+await message.answer(
+    f"Send exactly {view.expected_human} {view.asset} to:\n`{view.address}`"
+)
 
-# a background task polls get_invoice(...) every ~10s and edits the message
+# poll, or react however you like
+if pay.view(view.id).status == "paid":
+    grant_access(user.id)
 ```
 
-`bot_id` is on every row from day one, so tenant separation already exists when
-you add a third bot.
+`Payments` also gives you `open_invoices()`, `cancel()`, `audit()`,
+`seed_pool()`, `poll_once()` and `stop_watcher()`. `examples/aiogram_bot.py` is a
+complete bot built on it.
+
+### Several bots, one xpub
+
+Each bot has its own database, so each bot's lease table starts empty — and each
+bot derives index 0, which on a shared xpub is **the same address**. Both watchers
+then see the same transfer and one payment settles an invoice in both databases.
+
+```bash
+PAYMENTS_BOT_ID=shop     PAYMENTS_DERIVATION_OFFSET=0
+PAYMENTS_BOT_ID=games    PAYMENTS_DERIVATION_OFFSET=100000
+```
+
+Give every bot a disjoint block. `payments-core doctor` prints the namespace and
+warns on the default; the watcher logs it on every start. See
+`docs/OPERATIONS.md` for the full rule (and the stronger option: one account xpub
+per bot).
 
 ## Layout
 
@@ -98,6 +111,7 @@ src/payments_core/
   chains/         evm.py (eth_getLogs), tron.py (Tronscan feed + TronGrid receipts)
   invoices.py     create / expire / cancel / view
   ledger.py       crediting, confirmation gating, reorg rollback
+  service.py      Payments: the per-bot facade (own DB, own bot_id, watcher thread)
   watcher.py      the polling loop
   sweeper.py      threshold consolidation (signing deliberately not shipped)
   cli.py          operator commands

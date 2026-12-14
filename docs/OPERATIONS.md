@@ -39,6 +39,57 @@ payments-core seed-pool --chain tron --start-index 0 --count 10
 payments-core watch
 ```
 
+## Running several bots
+
+Each bot is its own process, its own database, its own ``Payments`` instance:
+
+```python
+from payments_core import Payments, get_settings
+
+pay = Payments(get_settings()).init()   # bot_id, db, network, namespace
+pay.start_watcher()                     # daemon thread, idempotent
+```
+
+| Per bot | Why it is per bot |
+|---|---|
+| `PAYMENTS_DB_URL` | its own SQLite/Postgres database; no shared write path |
+| `PAYMENTS_BOT_ID` | stamped on every invoice, so an audit row says whose it is |
+| `PAYMENTS_DERIVATION_OFFSET` | partitions the address space — see below |
+| `PAYMENTS_TRON_XPUB` / `PAYMENTS_EVM_XPUB_*` | may be shared, if the offsets are disjoint |
+
+### The address-namespace rule
+
+This is the one thing that is *not* isolated by giving each bot its own database,
+and it fails silently and expensively.
+
+Every bot's lease table starts empty, so every bot derives index 0. Two bots on
+one xpub therefore hand out **the same address**, both watchers scan it, and a
+single transfer settles an invoice in *both* databases — two customers, one
+payment, two grants of access, no error anywhere.
+
+```bash
+# bot 1
+PAYMENTS_BOT_ID=shop     PAYMENTS_DERIVATION_OFFSET=0
+# bot 2
+PAYMENTS_BOT_ID=games    PAYMENTS_DERIVATION_OFFSET=100000
+# bot 3
+PAYMENTS_BOT_ID=support  PAYMENTS_DERIVATION_OFFSET=200000
+```
+
+Give each bot a block big enough for its lifetime: 100 000 indices is 100 000
+invoices on that chain, and EVM indices are free (a fresh address costs nothing).
+For Tron the pool is what costs money, so size the block to the pool you will
+actually pre-activate.
+
+The stronger alternative is one account-level xpub per bot
+(`m/44'/60'/1'`, `/2'`, …): that partitions the space one level up, and a bot that
+is given the wrong offset still cannot collide with a bot on a different account.
+
+`payments-core doctor` prints the namespace it is running with and warns when it
+is the default. The watcher logs it on every start. Nothing can inspect the other
+bots' databases, so this is a configuration rule — stated loudly rather than
+assumed.
+
 ## mainnet vs testnet
 
 `PAYMENTS_NETWORK` selects a whole registry, not just endpoints:

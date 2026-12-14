@@ -106,7 +106,12 @@ def _allocate_lease(session: Session, settings: Settings, chain_key: str) -> Add
             AddressLease.network == settings.network, AddressLease.chain == chain_key
         )
     ).scalar()
-    next_index = 0 if max_index is None else int(max_index) + 1
+    # An empty table starts at this bot's namespace, not at 0. Two bots sharing
+    # one xpub would otherwise both derive index 0 — the same address — and one
+    # payment would settle an invoice in each database.
+    next_index = (
+        settings.derivation_offset if max_index is None else int(max_index) + 1
+    )
     lease = AddressLease(
         chain=chain_key,
         network=settings.network,
@@ -125,11 +130,15 @@ def seed_pool(
     settings: Settings,
     chain_key: str,
     *,
-    start_index: int = 0,
+    start_index: int | None = None,
     count: int = 10,
     mark_activated: bool = True,
 ) -> list[str]:
-    """Insert a pre-activated address pool (Tron) or pre-derive indices (EVM)."""
+    """Insert a pre-activated address pool (Tron) or pre-derive indices (EVM).
+
+    ``start_index`` defaults to this bot's ``derivation_offset``; pass an absolute
+    index to override it.
+    """
     xpub = settings.xpub_for(chain_key)
     if not xpub:
         raise InvoiceError(f"no xpub configured for chain {chain_key!r}")
@@ -141,8 +150,9 @@ def seed_pool(
             )
         ).scalars()
     )
+    base_index = settings.derivation_offset if start_index is None else start_index
     created: list[str] = []
-    for index in range(start_index, start_index + count):
+    for index in range(base_index, base_index + count):
         if index in existing:
             continue
         address = derive_address(xpub, chain_key, index)

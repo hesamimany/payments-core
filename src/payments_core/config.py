@@ -276,6 +276,22 @@ class Settings(BaseSettings):
     # mainnet | testnet. Selects the whole per-chain registry, not just endpoints.
     network: Network = "mainnet"
 
+    # This bot's name. Stamped on every invoice it creates, so one database can
+    # serve several bots and so an operator can tell whose invoice a row is.
+    bot_id: str = "default"
+
+    # Where this bot's address indices start.
+    #
+    # Load-bearing when several bots share one xpub, which is the normal
+    # deployment: each bot has its own database, so each bot's lease table starts
+    # empty, so each bot derives index 0 — the *same* address. Two bots then watch
+    # one address, and a single payment settles both invoices. Nothing raises.
+    #
+    # Give each bot a disjoint base (0, 100_000, 200_000, ...). Or give each bot
+    # its own account-level xpub (m/44'/60'/1', /2', ...), which partitions the
+    # space one level up and is the stronger option.
+    derivation_offset: int = 0
+
     # Watch-only public keys (account level, m/44'/coin'/0').
     evm_xpub_bsc: str | None = None
     evm_xpub_polygon: str | None = None
@@ -388,6 +404,14 @@ class Settings(BaseSettings):
 
     def is_testnet(self) -> bool:
         return self.network == "testnet"
+
+    def address_namespace(self) -> str:
+        """Human-readable description of the index range this bot owns."""
+        return (
+            f"indices {self.derivation_offset}+ on this xpub"
+            if self.derivation_offset
+            else "indices 0+ on this xpub (the default namespace)"
+        )
 
     # -- keys --------------------------------------------------------------
     def xpub_for(self, chain_key: str) -> str | None:
