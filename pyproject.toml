@@ -16,8 +16,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-evm = ["eth-account>=0.11"]
-tron = ["tronpy>=0.5"]
+# No runtime extras: the package never signs anything, so it needs no
+# eth-account and no tronpy. Address derivation and log parsing are done with
+# bip-utils and plain JSON-RPC over httpx. Declaring extras nobody imports only
+# makes a bot's install larger than it needs to be.
 dev = [
     "pytest>=8.2",
     "respx>=0.21",

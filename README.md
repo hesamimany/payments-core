@@ -47,14 +47,39 @@ the same arithmetic. Run `payments-core doctor` to verify a profile end to end.
 
 ## Install
 
+It is a plain Python library: install it into any bot's environment and import
+it. Runtime dependencies are `sqlalchemy`, `httpx`, `pydantic`,
+`pydantic-settings` and `bip-utils` — nothing else. No web3, no eth-account, no
+Solidity toolchain.
+
 ```bash
-uv pip install -e ".[dev]"
-cp .env.example .env      # then fill in xpubs and RPC URLs
-payments-core init-db
+# straight from the repo, in whatever venv your bot already uses
+uv pip install "git+https://github.com/hesamimany/payments-core@v0.1.0"
+
+# or editable, while working on the library itself
+git clone <repo> && uv pip install -e "/path/to/payments-core[dev]"
 ```
 
-Python 3.11+. SQLite by default; PostgreSQL supported and tested
-(`psycopg[binary]`).
+```python
+from payments_core import Payments, get_settings
+
+pay = Payments(get_settings()).init()
+view = pay.create_invoice(user_id="42", chain="bsc", amount="9.99")
+print(view.address, view.expected_human, view.status)
+```
+
+That is the whole integration. Python 3.11+. SQLite by default; PostgreSQL
+supported and tested (`psycopg[binary]`).
+
+For a separate watcher process instead of the in-bot thread, the package also
+installs a CLI:
+
+```bash
+cp .env.example .env      # then fill in xpubs and RPC URLs
+payments-core doctor      # preflight: chain ids, decimals, one real scan
+payments-core init-db
+payments-core watch
+```
 
 ## Bots use it like this
 
