@@ -58,6 +58,7 @@ dev = [
     "respx>=0.21",
     "ruff>=0.5",
 ]
+docs = ["mkdocs-material>=9.5"]
 
 [project.urls]
 Homepage = "https://github.com/hesamimany/payments-core"
@@ -85,6 +86,7 @@ include = [
     "/tests",
     "/docs",
     "/examples",
+    "/mkdocs.yml",
     "/README.md",
     "/CHANGELOG.md",
     "/SECURITY.md",

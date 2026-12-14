@@ -7,6 +7,9 @@
 xprv*
 seed*
 mnemonic*
+# ...but the documentation page *about* seeds is not a seed. Without this the
+# blanket rule above silently drops it from every commit.
+!docs/seed-to-xpub.md
 
 # python
 __pycache__/
@@ -31,6 +34,10 @@ htmlcov/
 *.db-shm
 sweeps.log
 reconcile-*.json
+
+# docs build output (published from CI, never committed)
+site/
+.cache/
 
 # editors
 .idea/

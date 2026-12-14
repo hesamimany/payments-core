@@ -1,0 +1,93 @@
+site_name: payments-core
+site_description: Self-custodial USDT invoicing for Python bots — watch-only invoice engine, chain watcher, exactly-once ledger.
+site_url: https://hesamimany.github.io/payments-core/
+repo_url: https://github.com/hesamimany/payments-core
+repo_name: hesamimany/payments-core
+edit_uri: edit/main/docs/
+copyright: MIT licensed — Mohammad Hesam Imani
+
+theme:
+  name: material
+  language: en
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - content.action.edit
+    - search.suggest
+    - search.highlight
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Install: install.md
+      - Quickstart: quickstart.md
+      - Seed → xpubs: seed-to-xpub.md
+  - Guides:
+      - Watching for payments: watching.md
+      - Multiple bots: multiple-bots.md
+      - Testing on a testnet: testnet.md
+      - Going live: going-live.md
+  - Reference:
+      - Python API: api.md
+      - Settings: settings.md
+      - Chains: chains.md
+      - Command line: cli.md
+  - Operations:
+      - Operations guide: OPERATIONS.md
+      - Threat model: THREAT-MODEL.md
+      - Industry practice: INDUSTRY-PRACTICE.md
+      - Security policy: security.md
+  - Project:
+      - Testing: testing.md
+      - Changelog: changelog.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      toc_depth: 3
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets:
+      # Pull the canonical files from the repository root rather than keeping a
+      # second copy that drifts. Paths are relative to this file.
+      base_path: ["."]
+      check_paths: true
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+
+plugins:
+  - search
+
+# --strict fails the build on a broken internal link or a page missing from the
+# nav, so the published site cannot silently lose a page.
+strict: true
