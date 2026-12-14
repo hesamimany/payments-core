@@ -1,0 +1,104 @@
+name: Release
+
+# Publishes to PyPI when a version tag is pushed, using PyPI **trusted
+# publishing** (OIDC). There is no API token stored anywhere: the job exchanges
+# a short-lived GitHub identity token for upload rights, so there is nothing to
+# leak and nothing to rotate.
+#
+# One-time setup on PyPI:
+#   Your projects -> payments-core -> Publishing -> add a GitHub publisher with
+#   owner=hesamimany, repo=payments-core, workflow=release.yml, environment=pypi
+#
+# Then:
+#   git tag v0.1.0 && git push origin v0.1.0
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Check the tag matches the package version
+        # A wheel whose metadata disagrees with its tag cannot be fixed after
+        # upload: PyPI never allows reusing a filename.
+        run: |
+          version=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          tag=${GITHUB_REF_NAME#v}
+          echo "package=$version tag=$tag"
+          if [ "$tag" != "$version" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version"
+            exit 1
+          fi
+
+      - name: Verify the wheel contents
+        # Guards the things that are easy to lose silently: the type marker, the
+        # licence, and the absence of test/dev files in the installed package.
+        run: |
+          python - <<'PY'
+          import glob, zipfile, sys
+          wheel = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          required = ["payments_core/py.typed", "payments_core/service.py",
+                      "payments_core/keys.py"]
+          missing = [r for r in required if r not in names]
+          if missing:
+              sys.exit(f"wheel is missing {missing}")
+          forbidden = [n for n in names if n.startswith(("tests/", "examples/"))
+                       or n.endswith((".env", ".db", ".sql"))]
+          if forbidden:
+              sys.exit(f"wheel ships files it should not: {forbidden}")
+          if not any(n.endswith("licenses/LICENSE") for n in names):
+              sys.exit("wheel is missing the licence")
+          print(f"wheel OK: {len(names)} files")
+          PY
+
+      - name: Import the built wheel in a clean environment
+        # The cheapest possible smoke test, and the one that catches a missing
+        # subpackage before it reaches users.
+        run: |
+          uv venv --python 3.11 /tmp/smoke
+          uv pip install --python /tmp/smoke/bin/python dist/*.whl
+          /tmp/smoke/bin/python - <<'PY'
+          import payments_core
+          from payments_core import Payments, get_settings, xpubs_from_mnemonic
+          print("version", payments_core.__version__)
+          xpubs = xpubs_from_mnemonic(
+              "abandon abandon abandon abandon abandon abandon abandon abandon "
+              "abandon abandon abandon about"
+          )
+          assert xpubs["tron"].startswith("xpub"), xpubs
+          print("imports and derivation OK")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # the OIDC token PyPI exchanges for upload rights
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        # No password/token input: trusted publishing only.

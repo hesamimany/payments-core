@@ -137,10 +137,47 @@ def write_transaction(session: Session) -> Iterator[Session]:
             raise
 
 
+# Bump when a change requires a migration rather than a new table. A published
+# library is upgraded in place by people who already hold money rows, and
+# ``create_all`` only ever creates missing tables — it will happily leave an old
+# schema running against new code, which is how a ledger silently loses a column.
+SCHEMA_VERSION = 1
+
+
+class SchemaVersionError(RuntimeError):
+    """The database was created by an incompatible version of this package."""
+
+
 def init_schema(engine: Engine) -> None:
+    """Create missing tables and verify the schema version. Idempotent."""
     from .models import Base
 
     Base.metadata.create_all(engine)
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS schema_meta ("
+                "  id INTEGER PRIMARY KEY CHECK (id = 1),"
+                "  version INTEGER NOT NULL"
+                ")"
+            )
+        )
+        row = conn.execute(text("SELECT version FROM schema_meta WHERE id = 1")).first()
+        if row is None:
+            conn.execute(
+                text("INSERT INTO schema_meta (id, version) VALUES (1, :v)"),
+                {"v": SCHEMA_VERSION},
+            )
+            return
+        found = int(row[0])
+        if found != SCHEMA_VERSION:
+            raise SchemaVersionError(
+                f"database schema version {found} does not match this package "
+                f"({SCHEMA_VERSION}). Point at a fresh database, or follow the "
+                "migration notes in docs/OPERATIONS.md. Do not run new code "
+                "against an old schema: it will not add the columns it expects."
+            )
 
 
 def dialect_name(engine: Engine) -> str:
@@ -148,6 +185,7 @@ def dialect_name(engine: Engine) -> str:
 
 
 __all__ = [
+    "SCHEMA_VERSION",
     "AtomAmount",
     "dialect_name",
     "init_schema",

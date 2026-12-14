@@ -366,6 +366,36 @@ class Settings(BaseSettings):
             raise ValueError("db_url must be set")
         return v
 
+    @field_validator(
+        "evm_xpub_bsc",
+        "evm_xpub_polygon",
+        "evm_xpub_ethereum",
+        "tron_xpub",
+        mode="after",
+    )
+    @classmethod
+    def _reject_a_seed_where_an_xpub_belongs(cls, v: str | None, info: object) -> str | None:
+        """Catch a seed phrase pasted into an xpub setting.
+
+        This will happen — the two values sit next to each other in every wallet
+        and in this project's own config. Without this check the failure is a
+        BIP32 parsing error that says nothing about the real problem, and the seed
+        ends up in a bot's environment file, which is a drained wallet.
+        """
+        if not v:
+            return v
+        from .keys import looks_like_mnemonic
+
+        if looks_like_mnemonic(v):
+            field = getattr(info, "field_name", "xpub").upper()
+            raise ValueError(
+                f"PAYMENTS_{field} looks like a seed phrase, not an xpub. "
+                "Never put a seed in the watcher's configuration. Run "
+                "`payments-core keys` once on a trusted machine and paste the "
+                "xpub it prints."
+            )
+        return v
+
     @model_validator(mode="after")
     def _reject_atom_denominated_thresholds(self) -> Settings:
         """Refuse the old atom settings instead of silently ignoring them.

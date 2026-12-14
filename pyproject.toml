@@ -1,11 +1,43 @@
 [project]
 name = "payments-core"
 version = "0.1.0"
-description = "Self-custodial crypto payments core for Telegram bots: invoice engine, chain watcher, threshold sweeper."
+description = "Self-custodial USDT invoicing for Python bots: watch-only invoice engine, chain watcher, exactly-once ledger."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Mohammad Hesam Imani" }]
+keywords = [
+    "crypto",
+    "payments",
+    "usdt",
+    "tether",
+    "tron",
+    "trc20",
+    "bsc",
+    "bep20",
+    "ethereum",
+    "polygon",
+    "invoices",
+    "telegram",
+    "bots",
+    "self-custodial",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Office/Business :: Financial",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
 
 dependencies = [
     "sqlalchemy>=2.0.30",
@@ -16,16 +48,26 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# No runtime extras: the package never signs anything, so it needs no
-# eth-account and no tronpy. Address derivation and log parsing are done with
-# bip-utils and plain JSON-RPC over httpx. Declaring extras nobody imports only
-# makes a bot's install larger than it needs to be.
+# No runtime extras for chains: the package never signs anything, so it needs no
+# eth-account and no tronpy. Derivation is bip-utils, chain reads are plain
+# JSON-RPC over httpx.
+postgres = ["psycopg[binary]>=3.1"]
 dev = [
+    "payments-core[postgres]",
     "pytest>=8.2",
     "respx>=0.21",
     "ruff>=0.5",
-    "psycopg[binary]>=3.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/hesamimany/payments-core"
+Documentation = "https://github.com/hesamimany/payments-core/blob/main/README.md"
+"Operations guide" = "https://github.com/hesamimany/payments-core/blob/main/docs/OPERATIONS.md"
+"Threat model" = "https://github.com/hesamimany/payments-core/blob/main/docs/THREAT-MODEL.md"
+Changelog = "https://github.com/hesamimany/payments-core/blob/main/CHANGELOG.md"
+Source = "https://github.com/hesamimany/payments-core"
+"Issue tracker" = "https://github.com/hesamimany/payments-core/issues"
+Security = "https://github.com/hesamimany/payments-core/blob/main/SECURITY.md"
 
 [project.scripts]
 payments-core = "payments_core.cli:main"
@@ -36,6 +78,19 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/payments_core"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/payments_core",
+    "/tests",
+    "/docs",
+    "/examples",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/SECURITY.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

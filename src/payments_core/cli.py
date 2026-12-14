@@ -163,6 +163,49 @@ def cmd_watch(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_keys(args: argparse.Namespace) -> int:
+    """Seed phrase -> account xpubs. Run once, on a machine you trust.
+
+    The phrase is read from stdin, never from argv: a seed on a command line ends
+    up in shell history and in ``ps`` output. Nothing is written to disk.
+    """
+    import sys
+
+    from .keys import MnemonicError, seed_fingerprint, xpubs_from_mnemonic
+
+    if sys.stdin.isatty():
+        print("Paste your BIP39 seed phrase and press Enter.", file=sys.stderr)
+        print("(It is read from stdin and never written anywhere.)", file=sys.stderr)
+    phrase = sys.stdin.readline().strip()
+    if not phrase:
+        print("no phrase on stdin", file=sys.stderr)
+        return 2
+
+    try:
+        fingerprint = seed_fingerprint(phrase)
+        xpubs = xpubs_from_mnemonic(phrase, account=args.account)
+    except MnemonicError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    print(f"# master fingerprint {fingerprint}  (compare this with your wallet)")
+    print(f"# account m/44'/<coin>'/{args.account}'")
+    print()
+    # EVM chains share a path, so print each xpub once with every chain it serves.
+    by_value: dict[str, list[str]] = {}
+    for chain, xpub in xpubs.items():
+        by_value.setdefault(xpub, []).append(chain)
+    for xpub, chains in by_value.items():
+        served = ", ".join(sorted(chains))
+        print(f"# {served}")
+        for chain in sorted(chains):
+            print(f"PAYMENTS_{'TRON' if chain == 'tron' else 'EVM'}_XPUB"
+                  f"{'' if chain == 'tron' else '_' + chain.upper()}={xpub}")
+        print()
+    print("# Put these in the bot's configuration. Never put the seed there.", file=sys.stderr)
+    return 0
+
+
 def cmd_doctor(_args: argparse.Namespace) -> int:
     """Preflight: prove the configured network profile can actually settle.
 
@@ -321,6 +364,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("doctor", help="preflight the configured network and endpoints")
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("keys", help="derive account xpubs from a seed phrase (stdin)")
+    p.add_argument("--account", type=int, default=0, help="BIP44 account index (default 0)")
+    p.set_defaults(func=cmd_keys)
 
     p = sub.add_parser("sweep", help="consolidate settled addresses")
     p.add_argument("--destination", required=True)

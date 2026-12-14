@@ -270,6 +270,46 @@ def test_init_is_idempotent(tmp_path):
         bot.close()
 
 
+def test_init_schema_is_idempotent_and_stamps_a_version(tmp_path):
+    from sqlalchemy import text
+
+    from payments_core.db import SCHEMA_VERSION, make_engine
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'v.db'}")
+    try:
+        from payments_core.db import init_schema
+
+        init_schema(engine)
+        init_schema(engine)
+        with engine.begin() as conn:
+            stamped = conn.execute(text("SELECT version FROM schema_meta WHERE id = 1")).scalar()
+        assert stamped == SCHEMA_VERSION
+    finally:
+        engine.dispose()
+
+
+def test_an_incompatible_schema_version_fails_loudly(tmp_path):
+    """A public library is upgraded in place, by people who hold money rows.
+
+    ``create_all`` only creates missing tables: it will happily run new code
+    against an old schema, which is how a ledger silently loses a column. A
+    version stamp turns that into a startup failure instead.
+    """
+    from sqlalchemy import text
+
+    from payments_core.db import SchemaVersionError, init_schema, make_engine
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    try:
+        init_schema(engine)
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE schema_meta SET version = 999 WHERE id = 1"))
+        with pytest.raises(SchemaVersionError, match="does not match this package"):
+            init_schema(engine)
+    finally:
+        engine.dispose()
+
+
 def test_context_manager_closes_cleanly(tmp_path):
     settings = get_settings(
         db_url=f"sqlite:///{tmp_path / 'ctx.db'}",

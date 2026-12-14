@@ -1,6 +1,9 @@
 # payments-core
 
-Self-custodial USDT invoicing for Telegram bots. One shared core, many bots.
+Self-custodial USDT invoicing for Python bots — a library, not a service.
+
+Give it an xpub and a database; it hands out payment addresses, watches the chain
+and tells you exactly once when the money arrived. It never holds a spendable key.
 
 A bot asks for an invoice; the payer sends USDT on-chain to an address that
 belongs to *your* wallet; a watcher confirms it; the bot grants access. There is
@@ -53,32 +56,80 @@ it. Runtime dependencies are `sqlalchemy`, `httpx`, `pydantic`,
 Solidity toolchain.
 
 ```bash
-# straight from the repo, in whatever venv your bot already uses
-uv pip install "git+https://github.com/hesamimany/payments-core@v0.1.0"
-
-# or editable, while working on the library itself
-git clone <repo> && uv pip install -e "/path/to/payments-core[dev]"
+pip install payments-core            # or: uv pip install payments-core
 ```
+
+Python 3.11+. SQLite by default; PostgreSQL via `pip install "payments-core[postgres]"`.
+
+## Three things, in order
+
+### 1. Turn your seed into xpubs (once, offline)
+
+The library is watch-only: it holds an xpub and cannot spend. Get that xpub from
+the seed you wrote down, once, on a machine you trust:
+
+```bash
+payments-core keys
+# Paste your BIP39 seed phrase and press Enter.
+#
+# master fingerprint 73c5da0a  (compare this with your wallet)
+# # tron
+# PAYMENTS_TRON_XPUB=xpub6D1AabNHCupei...
+# # bsc, ethereum, polygon
+# PAYMENTS_EVM_XPUB_BSC=xpub6DCoCpSuQZB2...
+```
+
+It reads the phrase from stdin — never argv, so it never lands in your shell
+history — and writes nothing to disk. The fingerprint is there so you can confirm
+you pasted the right seed without printing it.
+
+Or in code:
+
+```python
+from payments_core import xpubs_from_mnemonic
+
+xpubs = xpubs_from_mnemonic("your twelve words ...")   # m/44'/<coin>'/0'
+xpubs["tron"], xpubs["bsc"]
+```
+
+**Never put the seed in the bot's config.** The library refuses a seed phrase
+pasted into an xpub setting, because that is a drained wallet, not a typo.
+
+### 2. Point it at a database
+
+Its own database, one per bot. `Payments.init()` creates the tables; nothing else
+to set up.
 
 ```python
 from payments_core import Payments, get_settings
 
-pay = Payments(get_settings()).init()
+pay = Payments(get_settings(
+    db_url="sqlite:///./shop-bot.db",     # or postgresql+psycopg://...
+    evm_xpub_bsc="xpub6DCoCpSuQZB2...",
+)).init()
+```
+
+Every setting is also an environment variable (`PAYMENTS_DB_URL`,
+`PAYMENTS_EVM_XPUB_BSC`, …), so `get_settings()` with no arguments works too —
+see `.env.example`.
+
+### 3. Create invoices and watch for payment
+
+```python
+pay.start_watcher()      # daemon thread inside the bot process
+
 view = pay.create_invoice(user_id="42", chain="bsc", amount="9.99")
 print(view.address, view.expected_human, view.status)
 ```
 
-That is the whole integration. Python 3.11+. SQLite by default; PostgreSQL
-supported and tested (`psycopg[binary]`).
+That is the whole integration. Prefer a separate watcher process? Run
+`payments-core watch` instead and skip `start_watcher()`.
 
-For a separate watcher process instead of the in-bot thread, the package also
-installs a CLI:
+Before taking real money, run the preflight — it verifies the endpoint is the
+network you think it is and that the token reports the decimals you expect:
 
 ```bash
-cp .env.example .env      # then fill in xpubs and RPC URLs
-payments-core doctor      # preflight: chain ids, decimals, one real scan
-payments-core init-db
-payments-core watch
+payments-core doctor
 ```
 
 ## Bots use it like this
