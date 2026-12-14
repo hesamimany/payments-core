@@ -276,6 +276,18 @@ def _mark_lease_sweepable(session: Session, invoice: Invoice) -> None:
         lease.state = AddressState.ASSIGNED.value
 
 
+def _known_event(session: Session, invoice: Invoice, transfer: Transfer) -> PaymentEvent | None:
+    """The stored event for an already-recorded transfer, if any."""
+    return session.execute(
+        select(PaymentEvent).where(
+            PaymentEvent.network == invoice.network,
+            PaymentEvent.chain == transfer.chain,
+            PaymentEvent.tx_id == transfer.tx_id,
+            PaymentEvent.log_index == transfer.log_index,
+        )
+    ).scalar_one_or_none()
+
+
 def apply_transfers(
     session: Session,
     settings: Settings,
@@ -284,7 +296,16 @@ def apply_transfers(
     *,
     now: datetime | None = None,
 ) -> CreditResult:
-    """Record new transfers for one invoice and recompute its status."""
+    """Record new transfers for one invoice and advance known ones.
+
+    A transfer the watcher has already seen is **not** skipped: its confirmation
+    count is refreshed and it is promoted once it crosses the threshold. Skipping
+    it was a live bug — a payment observed early (the normal case, since the
+    watcher polls every few seconds while BSC needs 25 blocks and Tron 19) stayed
+    ``detected`` forever, and the invoice never settled. The window made it worse:
+    a transfer only leaves the re-scan range once it is already past the
+    threshold, so nothing else could promote it either.
+    """
     result: CreditResult | None = None
     with write_transaction(session):
         for transfer in transfers:
@@ -292,7 +313,14 @@ def apply_transfers(
                 continue
             event = record_transfer(session, invoice, transfer)
             if event is None:
-                continue
+                # Already recorded by an earlier pass. Refresh and promote it
+                # instead of dropping it on the floor.
+                event = _known_event(session, invoice, transfer)
+                if event is None:  # pragma: no cover - constraint and query disagree
+                    continue
+                if event.state != EventState.DETECTED.value:
+                    continue
+            event.confirmations = transfer.confirmations
             if event.confirmations >= spec_for(invoice.chain, invoice.network).confirmations:
                 event.state = EventState.CONFIRMED.value
                 event.confirmed_at = utcnow()

@@ -80,6 +80,17 @@ worthless tokens as money.
 registry on every transfer. Symbol and name are never consulted. Tested in
 `test_tron_ignores_other_token_contracts`.
 
+### T7b — Money on chain, invoice never settles
+A payment that the watcher observes before it reaches the confirmation threshold
+must settle when it crosses it. If the promotion path drops already-recorded
+transfers, the event stays `detected` forever, the invoice stays `pending`, and
+the user has paid for nothing — with no error anywhere. This is the failure mode
+a monitoring dashboard cannot distinguish from "the user has not paid yet".
+*Mitigation:* a known transfer refreshes its confirmation count and is promoted
+(`apply_transfers`); the reorg pass only ever un-credits on a block-hash
+mismatch. Proven against a real chain in
+`test_a_payment_below_the_confirmation_window_credits_nothing`.
+
 ### T8 — RPC outage read as "no payments"
 The dangerous version of an outage is a silent one: the watcher concludes nobody
 paid. The most deceptive form is not an outage at all: an endpoint that answers

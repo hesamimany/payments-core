@@ -131,6 +131,54 @@ def test_dust_does_not_settle_an_invoice(session, settings, invoice):
     assert invoice.credited_atoms == 0
 
 
+def test_a_known_transfer_is_promoted_when_it_gains_confirmations(session, settings, invoice):
+    """A payment seen early must settle later, without a second transfer.
+
+    Regression: ``apply_transfers`` skipped a transfer it had already recorded,
+    so its confirmation count was never refreshed and it stayed ``detected``
+    forever. The watcher's other path (``promote_confirmations``) was handed an
+    empty list whenever the transfer was still inside the re-scan window — which
+    is exactly when it needs promoting — so nothing could promote it. A payment
+    the watcher noticed at block 1 never settled, which is the normal case: it
+    polls every 15s and BSC needs 25 blocks.
+    """
+    first = apply_transfers(
+        session, settings, invoice, [transfer(invoice, atoms=100 * USDT_18, confirmations=1)]
+    )
+    assert first.new_status == InvoiceStatus.PENDING.value
+    assert invoice.credited_atoms == 0
+
+    # Same transfer, same tx, same log index — now past the threshold.
+    second = apply_transfers(
+        session, settings, invoice, [transfer(invoice, atoms=100 * USDT_18, confirmations=30)]
+    )
+    assert second.new_status == InvoiceStatus.PAID.value
+    assert invoice.credited_atoms == 100 * USDT_18
+
+    events = session.execute(
+        select(PaymentEvent).where(PaymentEvent.invoice_id == invoice.id)
+    ).scalars().all()
+    assert len(events) == 1
+    assert events[0].state == EventState.CONFIRMED.value
+    assert events[0].confirmations == 30
+
+
+def test_promotion_never_creates_a_second_event(session, settings, invoice):
+    """The refresh path must not weaken idempotency."""
+    for confirmations in (1, 5, 10, 30, 40):
+        apply_transfers(
+            session,
+            settings,
+            invoice,
+            [transfer(invoice, atoms=100 * USDT_18, confirmations=confirmations)],
+        )
+    events = session.execute(
+        select(PaymentEvent).where(PaymentEvent.invoice_id == invoice.id)
+    ).scalars().all()
+    assert len(events) == 1
+    assert invoice.credited_atoms == 100 * USDT_18
+
+
 def test_reorg_rollback_reverses_the_credit(session, settings, invoice):
     apply_transfers(
         session,

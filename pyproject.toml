@@ -41,6 +41,7 @@ pythonpath = ["."]
 addopts = "-q"
 markers = [
     "live: hits public testnets read-only; skipped unless PAYMENTS_LIVE=1",
+    "devnet: runs against a local anvil; skipped unless PAYMENTS_DEVNET_RPC is set",
 ]
 
 [tool.ruff]

@@ -122,7 +122,8 @@ payments-core sweep --destination 0xYourWallet     # dry run by default
 |---|---|---|
 | A payment is credited at most once | `UNIQUE (chain, tx_id, log_index)` + `ON CONFLICT DO NOTHING` | `test_duplicate_transfer_is_never_credited_twice`, `test_replay_is_idempotent_on_every_backend` |
 | No credit before confirmation | events below `spec.confirmations` stay `detected` | `test_below_confirmation_threshold_credits_nothing` |
-| A reorged payment is un-credited | block-hash re-verification, credit recomputed from surviving events | `test_reorg_rollback_reverses_the_credit` |
+| A payment seen early still settles | a known transfer's confirmations are refreshed and it is promoted | `test_a_known_transfer_is_promoted_when_it_gains_confirmations`, `test_a_payment_below_the_confirmation_window_credits_nothing` |
+| A reorged payment is un-credited | block-hash re-verification, credit recomputed from surviving events | `test_reorg_rollback_reverses_the_credit`, `test_a_real_reorg_reverses_a_credited_payment` |
 | Two invoices never share an address | row-locked lease allocation | `test_concurrent_invoices_never_share_an_address` |
 | Atom precision is exact past 2^63 | `AtomAmount` stores canonical decimal strings | `test_atoms_past_int64_round_trip_exactly` |
 | An RPC outage is not "no payments" | adapters raise `ChainError`; the loop logs and retries | `test_evm_rpc_error_raises_not_returns_empty` |
@@ -147,15 +148,25 @@ payments-core sweep --destination 0xYourWallet     # dry run by default
 
 ## Tests
 
+Three rungs. Each catches a class the one below cannot, and each has found a real
+bug in this repository.
+
 ```bash
+# L0 — offline, deterministic. Every commit.
 .venv/bin/python -m pytest tests/ -q
 
-# including the PostgreSQL half
+# L0 on PostgreSQL as well (the atom round-trip past 2**63 differs per backend)
 PAYMENTS_TEST_PG_URL=postgresql+psycopg://payments:pw@127.0.0.1:55420/payments \
   .venv/bin/python -m pytest tests/ -q
 
-# read-only probes of the live testnets, plus one full invoice settlement on
-# Tron Nile bound to an address that really received USDT. Skipped by default:
+# L1 — a local anvil devnet with a real token contract. Real transfers, real
+# logs, and a real reorg you can order on demand. See "The devnet" below.
+./tests/devnet/up.sh
+PAYMENTS_DEVNET_RPC=http://127.0.0.1:8545 \
+  .venv/bin/python -m pytest tests/test_devnet.py -q
+
+# L2 — read-only probes of the public testnets, plus one full invoice settlement
+# on Tron Nile bound to an address that really received USDT.
 PAYMENTS_LIVE=1 .venv/bin/python -m pytest tests/test_live.py -q
 ```
 
@@ -163,6 +174,32 @@ The `live` suite exists because a fixture that invents a field the API does not
 return keeps the mocked suite green over a dead adapter. That is not
 hypothetical: TronGrid stopped returning a per-transfer `block`, every real
 transfer was dropped, and the mocked tests passed. Never delete these.
+
+### The devnet
+
+`tests/devnet/` holds a throwaway ERC20 (`MockUSDT.sol`) whose `decimals` is a
+constructor argument, so one compiled artifact stands in for 6-decimal USDT and
+18-decimal BEP20 USDT. The compiled artifact is committed — the suite needs no
+Solidity compiler — and regenerated with:
+
+```bash
+SOLC=./solc .venv/bin/python tests/devnet/build_mock_token.py
+```
+
+What only this rung can prove:
+
+* **A reorg.** `evm_snapshot` / `evm_revert` removes a credited block and lets the
+  height be re-occupied by different content. `test_a_real_reorg_reverses_a_credited_payment`
+  asserts the invoice goes `paid -> pending` and the event becomes `orphaned`.
+  You cannot order a shallow reorg on BSC.
+* **A payment seen before it is confirmed.** The watcher polls every 15s while
+  BSC needs 25 blocks, so it always sees a payment early. This rung is what
+  caught `apply_transfers` skipping an already-recorded transfer, which left the
+  event `detected` forever and the invoice `pending` with the money on chain.
+* **Both decimal widths from the same bytecode**, and an exact amount down to the
+  atom, which no faucet will give you.
+* **Two transfers in one transaction** (`transferTwo`), which is the batch-payment
+  shape that `log_index` exists to keep distinct.
 
 ## Before you take real money
 

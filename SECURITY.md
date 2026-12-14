@@ -48,6 +48,10 @@ one of these is rejected regardless of how convenient it is.
     means a different amount on every chain, because decimals differ. Convert
     through `spec.decimals` at the point of use, and reject superseded settings
     loudly rather than letting `extra="ignore"` drop them.
+16. **A transfer already recorded is refreshed, never skipped.** Skipping it
+    froze its confirmation count, so a payment the watcher noticed before it was
+    confirmed never settled — and nothing raised. Idempotency comes from the
+    uniqueness constraint, not from ignoring what is already known.
 
 ## Handling secrets
 
