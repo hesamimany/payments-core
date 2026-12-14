@@ -1,6 +1,6 @@
 [project]
 name = "payments-core"
-version = "0.1.0"
+version = "0.1.1"
 description = "Self-custodial USDT invoicing for Python bots: watch-only invoice engine, chain watcher, exactly-once ledger."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -61,14 +61,15 @@ dev = [
 docs = ["mkdocs-material>=9.5"]
 
 [project.urls]
-Homepage = "https://github.com/hesamimany/payments-core"
-Documentation = "https://github.com/hesamimany/payments-core/blob/main/README.md"
-"Operations guide" = "https://github.com/hesamimany/payments-core/blob/main/docs/OPERATIONS.md"
-"Threat model" = "https://github.com/hesamimany/payments-core/blob/main/docs/THREAT-MODEL.md"
-Changelog = "https://github.com/hesamimany/payments-core/blob/main/CHANGELOG.md"
+Homepage = "https://hesamimany.github.io/payments-core/"
+Documentation = "https://hesamimany.github.io/payments-core/quickstart/"
+"Python API" = "https://hesamimany.github.io/payments-core/api/"
+"Operations guide" = "https://hesamimany.github.io/payments-core/OPERATIONS/"
+"Threat model" = "https://hesamimany.github.io/payments-core/THREAT-MODEL/"
+Changelog = "https://hesamimany.github.io/payments-core/changelog/"
+Security = "https://hesamimany.github.io/payments-core/security/"
 Source = "https://github.com/hesamimany/payments-core"
 "Issue tracker" = "https://github.com/hesamimany/payments-core/issues"
-Security = "https://github.com/hesamimany/payments-core/blob/main/SECURITY.md"
 
 [project.scripts]
 payments-core = "payments_core.cli:main"

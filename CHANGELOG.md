@@ -5,6 +5,24 @@ All notable changes. Version numbers follow [SemVer](https://semver.org/):
 
 ## [Unreleased]
 
+## [0.1.1] — documentation
+
+No library changes. `src/` is identical to 0.1.0; this release exists so the PyPI
+page carries the documentation that was written after 0.1.0 shipped.
+
+* **Documentation site** at <https://hesamimany.github.io/payments-core/> — install,
+  quickstart, seed → xpubs, watching, multiple bots, testnet, going live, Python
+  API, settings, chains, CLI, plus the operations guide and threat model. Built
+  with MkDocs Material in strict mode.
+* **README rewritten** as a landing page: badges, a three-step quickstart, a
+  documentation index, and the guarantees table.
+* `payments-core[docs]` extra.
+* Test fixtures now warn that the BIP39 reference mnemonic's addresses are public
+  and must never be funded.
+* Docs devnet tests no longer flake: the index base is randomised per process (the
+  chain survives between runs) and keep-alive pooling is disabled (anvil closes
+  idle sockets).
+
 ## [0.1.0] — first public release
 
 ### The library
