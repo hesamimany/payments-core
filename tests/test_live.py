@@ -159,7 +159,7 @@ def test_live_tron_nile_settles_an_invoice_end_to_end(tmp_path):
         # this only has to be present for the chain to be enabled.
         tron_xpub="xpub-not-derived-in-this-test",
         invoice_ttl_seconds=86_400,
-        min_credit_atoms=1,
+        min_credit_usdt=Decimal("0.000001"),
     )
     adapter = build_adapter("tron", settings)
     try:

@@ -69,7 +69,9 @@ not do neither.
 ## 7. Dust resistance
 
 Anyone can send 0.000001 USDT to your invoice address. Without a floor, a dust
-transfer marks an invoice paid. `min_credit_atoms` exists for this.
+transfer marks an invoice paid. `PAYMENTS_MIN_CREDIT_USDT` exists for this, and
+it is an *amount* converted through each chain's decimals — an atom constant
+would mean 1 USDT on one chain and 1e-12 on another.
 
 ## 8. Contract allowlist, not symbol matching
 

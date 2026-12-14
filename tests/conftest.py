@@ -7,6 +7,8 @@ independently reproducible rather than invented.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
 from payments_core.config import get_settings
@@ -35,8 +37,8 @@ def settings(tmp_path):
         tron_xpub=TEST_TRON_XPUB,
         invoice_ttl_seconds=1800,
         grace_seconds=3600,
-        min_credit_atoms=1_000_000,
-        sweep_threshold_atoms=100_000_000,
+        min_credit_usdt=Decimal("1"),
+        sweep_threshold_usdt=Decimal("100"),
     )
 
 

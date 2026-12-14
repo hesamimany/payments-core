@@ -130,7 +130,8 @@ payments-core sweep --destination 0xYourWallet     # dry run by default
 | A network switch cannot re-point a live invoice | the invoice records its network; specs resolve from it | `test_a_network_switch_never_re_points_an_existing_invoice` |
 | Two EVM chains on one xpub work | leases are unique per (network, chain, address) | `test_same_xpub_on_two_evm_chains_does_not_collide` |
 | A cancelled invoice frees its address | release matches the lease's `invoice_id`, not a case-folded address | `test_cancelling_an_evm_invoice_releases_its_address` |
-| Dust cannot settle an invoice | `min_credit_atoms` floor | `test_dust_does_not_settle_an_invoice` |
+| Dust cannot settle an invoice | `PAYMENTS_MIN_CREDIT_USDT` floor, converted per chain and capped by the invoice | `test_dust_does_not_settle_an_invoice`, `test_a_one_atom_transfer_cannot_settle_a_bsc_invoice` |
+| Thresholds mean the same amount on every chain | whole-unit settings converted through `spec.decimals`; the old `*_ATOMS` names are rejected at startup | `test_the_same_amount_becomes_different_atoms_per_chain`, `test_atom_denominated_settings_are_rejected_with_a_pointer` |
 | A look-alike token is not money | contract address compared against the registry | `test_tron_ignores_other_token_contracts` |
 | Bots cannot spend | only xpubs are loaded; no signing code in the package | `test_derivation.py` |
 

@@ -44,6 +44,10 @@ one of these is rejected regardless of how convenient it is.
     so a chain enabled without one scans forever and settles nothing, silently.
 14. **Credentials are per provider.** The TronGrid key and the Tronscan key are
     separate settings and separate HTTP clients; neither is sent to the other.
+15. **Thresholds are amounts, never atom counts.** A threshold stored in atoms
+    means a different amount on every chain, because decimals differ. Convert
+    through `spec.decimals` at the point of use, and reject superseded settings
+    loudly rather than letting `extra="ignore"` drop them.
 
 ## Handling secrets
 

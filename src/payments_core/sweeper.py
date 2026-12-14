@@ -77,7 +77,7 @@ def find_candidates(session: Session, settings: Settings, chain_key: str) -> lis
 
     out: list[SweepCandidate] = []
     for invoice, lease in rows:
-        if invoice.received_atoms < settings.sweep_threshold_atoms:
+        if invoice.received_atoms < settings.sweep_threshold_atoms_for(chain_key):
             continue
         out.append(
             SweepCandidate(
@@ -97,12 +97,14 @@ def gas_tank_ok(adapter: ChainAdapter, settings: Settings, address: str) -> bool
     except ChainError as exc:
         log.warning("%s: gas check failed for %s: %s", adapter.chain, address, exc)
         return False
-    if balance < settings.gas_tank_alert_atoms:
+    threshold = settings.gas_tank_alert_atoms_for(adapter.chain)
+    if balance < threshold:
         log.error(
-            "%s: gas tank low on %s (%s atoms) — top up before sweeping",
+            "%s: gas tank low on %s (%s atoms, below %s) — top up before sweeping",
             adapter.chain,
             address,
             balance,
+            threshold,
         )
         return False
     return True

@@ -22,10 +22,13 @@ Three constants are load-bearing and easy to get wrong:
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .money import decimal_to_atoms
 
 ChainKind = Literal["evm", "tron"]
 AddressStrategy = Literal["fresh", "pool"]
@@ -52,9 +55,13 @@ class ChainSpec:
     # width that is merely slow on one chain is rejected outright on another.
     # Unused for Tron, which pages an address feed instead of scanning ranges.
     max_block_range: int = 1000
-    # EIP-155 chain id, used to prove an endpoint is the network you think it
-    # is. ``None`` for Tron, which has no equivalent.
+    # EIP-155 chain id, used to prove an endpoint you think it is. ``None`` for
+    # Tron, which has no equivalent.
     chain_id: int | None = None
+    # Decimals of the *native* coin (wei / sun), for gas thresholds. Not the
+    # token's decimals: TRX has 6, BNB/POL/ETH have 18. Comparing a gas balance
+    # against a threshold in the wrong unit silently disables the check.
+    native_decimals: int = 18
 
     @property
     def atom_scale(self) -> int:
@@ -80,6 +87,7 @@ MAINNET_CHAINS: dict[str, ChainSpec] = {
         address_strategy="pool",
         native_symbol="TRX",
         label="Tron (TRC20)",
+        native_decimals=6,
     ),
     # BEP20 USDT is 18 decimals — the classic footgun.
     # BSC's default endpoint caps a query by *result count* (20000), not by
@@ -150,6 +158,7 @@ TESTNET_CHAINS: dict[str, ChainSpec] = {
         native_symbol="TRX",
         label="Tron Nile (TRC20 test)",
         network="testnet",
+        native_decimals=6,
     ),
     "bsc": ChainSpec(
         key="bsc",
@@ -302,9 +311,28 @@ class Settings(BaseSettings):
     underpay_tolerance_bps: int = 50
     overpay_tolerance_bps: int = 200
 
-    sweep_threshold_atoms: int = 100_000_000  # 100 USDT at 6 decimals
-    gas_tank_alert_atoms: int = 50_000_000_000_000_000
-    min_credit_atoms: int = 1_000_000  # 1 USDT at 6 decimals; below = dust
+    # Thresholds are denominated in whole units, never in atoms. A single atom
+    # value means a different amount on every chain: 1e6 atoms is 1 USDT at 6
+    # decimals and 1e-12 USDT at 18, so one global constant gives BSC an
+    # effectively infinite dust floor and a sweep threshold every address clears.
+    # Converted through ``spec.decimals`` in the ``*_atoms_for`` helpers below.
+    min_credit_usdt: Decimal = Decimal("1")
+    sweep_threshold_usdt: Decimal = Decimal("100")
+
+    # Gas-tank alert levels, in each chain's own native coin. Per chain because
+    # the units and the economics differ by orders of magnitude: a Tron sweep
+    # costs ~6.4 TRX, a BSC sweep a fraction of a cent. One global atom value
+    # disabled the check entirely on Tron (5e16 sun is 5e10 TRX).
+    gas_tank_alert_tron: Decimal = Decimal("20")
+    gas_tank_alert_bsc: Decimal = Decimal("0.01")
+    gas_tank_alert_polygon: Decimal = Decimal("1")
+    gas_tank_alert_ethereum: Decimal = Decimal("0.01")
+
+    # Deprecated and rejected: declared only so the validator above can see them
+    # (``extra="ignore"`` would otherwise drop the environment variable silently).
+    min_credit_atoms: int | None = None
+    sweep_threshold_atoms: int | None = None
+    gas_tank_alert_atoms: int | None = None
 
     poll_interval_seconds: int = 15
     # Override the per-chain default from the registry. Leave unset unless an
@@ -321,6 +349,31 @@ class Settings(BaseSettings):
         if not v:
             raise ValueError("db_url must be set")
         return v
+
+    @model_validator(mode="after")
+    def _reject_atom_denominated_thresholds(self) -> Settings:
+        """Refuse the old atom settings instead of silently ignoring them.
+
+        These three fields exist only so they can be detected: with
+        ``extra="ignore"`` an unset ``PAYMENTS_MIN_CREDIT_ATOMS`` would simply
+        vanish and the default would apply — the same class of bug as defaulting
+        a missing API field. Declared so both env and kwargs reach this check,
+        and rejected here so they can never hold a value.
+        """
+        legacy = {
+            "min_credit_atoms": "PAYMENTS_MIN_CREDIT_USDT (whole USDT, e.g. 1)",
+            "sweep_threshold_atoms": "PAYMENTS_SWEEP_THRESHOLD_USDT (whole USDT, e.g. 100)",
+            "gas_tank_alert_atoms": "PAYMENTS_GAS_TANK_ALERT_<CHAIN> (native coin, e.g. 20)",
+        }
+        found = [name for name, hint in legacy.items() if getattr(self, name) is not None]
+        if found:
+            hints = "; ".join(f"{name} -> {legacy[name]}" for name in found)
+            raise ValueError(
+                f"atom-denominated threshold(s) {', '.join(found)} are no longer "
+                f"accepted: one atom value means a different amount on every chain "
+                f"(1e6 is 1 USDT at 6 decimals and 1e-12 USDT at 18). Replace: {hints}"
+            )
+        return self
 
     # -- registry ----------------------------------------------------------
     def chains(self) -> dict[str, ChainSpec]:
@@ -360,6 +413,27 @@ class Settings(BaseSettings):
             return self.trongrid or _DEFAULT_RPC[self.network]["tron"]
         override = getattr(self, f"rpc_{chain_key}", None)
         return override or _DEFAULT_RPC[self.network][chain_key]
+
+    # -- thresholds --------------------------------------------------------
+    # Converted through the *chain's* decimals, so "1 USDT" means 1 USDT
+    # everywhere and "100 USDT" is a real sweep threshold on BSC too.
+    def min_credit_atoms_for(self, chain_key: str) -> int:
+        return decimal_to_atoms(self.min_credit_usdt, self.spec_for(chain_key).decimals)
+
+    def sweep_threshold_atoms_for(self, chain_key: str) -> int:
+        return decimal_to_atoms(self.sweep_threshold_usdt, self.spec_for(chain_key).decimals)
+
+    def gas_tank_alert_atoms_for(self, chain_key: str) -> int:
+        spec = self.spec_for(chain_key)
+        override = getattr(self, f"gas_tank_alert_{chain_key}", None)
+        if override is None:
+            # No default: guessing a native threshold is how the check silently
+            # stops firing on a chain nobody thought about.
+            raise ValueError(
+                f"no gas-tank alert level for {chain_key}; set "
+                f"PAYMENTS_GAS_TANK_ALERT_{chain_key.upper()}"
+            )
+        return decimal_to_atoms(override, spec.native_decimals)
 
     def enabled_chains(self) -> list[str]:
         return [k for k in self.chains() if self.xpub_for(k)]

@@ -61,7 +61,10 @@ path.
 *Mitigation:* tight tolerance window — default 50 bps under (covers exchange
 withdrawal fees) and 200 bps over. Underpayments leave the invoice `partial`
 with zero credit. Overpayments settle but are flagged `overpaid` for a human.
-Dust below `min_credit_atoms` is recorded and never settles anything.
+Dust below the dust floor is recorded and never settles anything. The floor is
+`PAYMENTS_MIN_CREDIT_USDT` converted through the chain's own decimals, capped by
+the invoice total so a small invoice stays payable — a flat atom value would be
+1 USDT on a 6-decimal chain and 1e-12 USDT on BSC.
 
 ### T6 — Sweeper redirected to an attacker address
 If an attacker can influence where sweeps go, they take everything.

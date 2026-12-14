@@ -178,7 +178,7 @@ payments-core sweep --destination 0xYourColdWallet --execute
 Rules the sweeper enforces:
 
 * Only addresses bound to a **settled** invoice are considered.
-* Only balances at or above `sweep_threshold_atoms` (default 100 USDT) move.
+* Only balances at or above `PAYMENTS_SWEEP_THRESHOLD_USDT` (default 100) move.
   Below that, funds stay put — paying $1.80 of TRX to move $3 is a loss.
 * The gas tank is checked first. A low tank logs an error and skips rather than
   burning the sweep amount on fees.
@@ -212,9 +212,33 @@ TRX on Tron, BNB/POL/ETH on the EVM chains.
 * Ethereum: often more than a small invoice is worth — this is why Ethereum is
   disabled by default for low-ticket sales.
 
-`PAYMENTS_GAS_TANK_ALERT_ATOMS` is the floor below which the sweeper refuses to
-act. Set an alert on the log line, or a cron that checks
+`PAYMENTS_GAS_TANK_ALERT_<CHAIN>` is the floor below which the sweeper refuses
+to act, expressed in that chain's **own native coin**:
+
+| Chain | Default | Rationale |
+|---|---|---|
+| `TRON` | 20 TRX | ~6.4 TRX per sweep to a funded address; 20 covers a few |
+| `BSC` | 0.01 BNB | a sweep costs a fraction of a cent |
+| `POLYGON` | 1 POL | |
+| `ETHEREUM` | 0.01 ETH | |
+
+Set an alert on the log line, or a cron that checks
 `payments-core sweep` output.
+
+### Thresholds are amounts, never atoms
+
+`PAYMENTS_MIN_CREDIT_USDT` and `PAYMENTS_SWEEP_THRESHOLD_USDT` are whole USDT and
+are converted per chain through that chain's decimals. This is not cosmetic:
+
+| Setting | Old atom value | Tron (6 dec) | BSC (18 dec) |
+|---|---|---|---|
+| dust floor | `1_000_000` | 1 USDT ✅ | **1e-12 USDT** — a 1-atom transfer cleared it |
+| sweep threshold | `100_000_000` | 100 USDT ✅ | **1e-10 USDT** — every address qualified |
+| gas alert | `5e16` | **50 billion TRX** — every Tron sweep skipped forever | 0.05 BNB ✅ |
+
+The old `*_ATOMS` variables are now **rejected at startup** with a pointer to the
+replacement, rather than silently ignored (which would have quietly applied a
+default instead).
 
 ## Daily checks
 

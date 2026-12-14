@@ -13,6 +13,7 @@ until it makes an invoice read "underpaid".
 from __future__ import annotations
 
 import os
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import select, text
@@ -47,8 +48,8 @@ def backend(request, tmp_path):
     settings = get_settings(
         db_url=url,
         evm_xpub_bsc=EVM_XPUB,
-        min_credit_atoms=1_000_000,
-        sweep_threshold_atoms=100_000_000,
+        min_credit_usdt=Decimal("1"),
+        sweep_threshold_usdt=Decimal("100"),
     )
     engine = make_engine(url)
     init_schema(engine)

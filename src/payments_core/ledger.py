@@ -165,9 +165,13 @@ def recompute_invoice(
     confirmed_atoms = _sum_events(session, invoice.id, confirmed_only=True)
     observed_atoms = _sum_events(session, invoice.id, confirmed_only=False)
 
-    # Dust never settles an invoice.
+    # Dust never settles an invoice. The floor is a per-chain amount (1 USDT
+    # means 1 USDT at 6 decimals and at 18), and it is capped by the invoice
+    # itself: a floor above the invoice total would make a small invoice
+    # unpayable, which is a worse failure than accepting a small transfer.
     credit_base = confirmed_atoms
-    if 0 < credit_base < settings.min_credit_atoms:
+    dust_floor = min(settings.min_credit_atoms_for(invoice.chain), invoice.expected_atoms)
+    if 0 < credit_base < dust_floor:
         credit_base = 0
 
     invoice.received_atoms = observed_atoms
