@@ -3,6 +3,13 @@
 The xpubs below are derived from the standard BIP39 test mnemonic
 ("abandon abandon ... about") at the account level, so the addresses are
 independently reproducible rather than invented.
+
+.. warning::
+
+   That mnemonic is published in BIP39 and is used by test suites everywhere, so
+   the addresses below are public and **must never be funded**. Anyone can spend
+   from them. It is here only because a known vector proves the derivation is
+   correct against an external reference; a made-up xpub would prove nothing.
 """
 
 from __future__ import annotations

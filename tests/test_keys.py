@@ -26,6 +26,8 @@ from payments_core.keys import looks_like_mnemonic, validate_mnemonic
 
 # The BIP39 reference mnemonic. Its derived values are published, so this is a
 # real check that the derivation is right rather than merely self-consistent.
+#
+# Never send funds to the addresses derived from it: the mnemonic is public.
 MNEMONIC = (
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon "
     "abandon abandon about"
