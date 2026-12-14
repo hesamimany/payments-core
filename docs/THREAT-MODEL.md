@@ -79,7 +79,17 @@ registry on every transfer. Symbol and name are never consulted. Tested in
 
 ### T8 — RPC outage read as "no payments"
 The dangerous version of an outage is a silent one: the watcher concludes nobody
-paid.
+paid. The most deceptive form is not an outage at all: an endpoint that answers
+`eth_blockNumber` and every balance call but refuses `eth_getLogs` for any range
+(`-32005 limit exceeded`), or one whose API key was revoked while the hostname
+still resolves (`403 tenant disabled`). The process looks healthy and settles
+nothing.
+
+*Mitigation:* the shipped endpoints are chosen by running the adapter's own
+query against them, and `test_live_default_rpc_serves_a_watcher_scan` runs one
+real watcher pass per chain against whatever `PAYMENTS_RPC_*` is configured. A
+refused range is narrowed automatically; if the floor is reached the adapter
+raises naming the endpoint, rather than retrying the same width forever.
 *Mitigation:* adapters raise `ChainError` on any transport, HTTP, or JSON-RPC
 error. The loop logs and retries the next cycle; it never treats a failed call as
 an empty result. Tested in `test_evm_rpc_error_raises_not_returns_empty`.

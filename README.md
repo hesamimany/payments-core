@@ -119,6 +119,7 @@ payments-core sweep --destination 0xYourWallet     # dry run by default
 | Two invoices never share an address | row-locked lease allocation | `test_concurrent_invoices_never_share_an_address` |
 | Atom precision is exact past 2^63 | `AtomAmount` stores canonical decimal strings | `test_atoms_past_int64_round_trip_exactly` |
 | An RPC outage is not "no payments" | adapters raise `ChainError`; the loop logs and retries | `test_evm_rpc_error_raises_not_returns_empty` |
+| The default endpoint can actually serve the scan | every shipped `PAYMENTS_RPC_*` answers a real watcher pass; a refused range is narrowed, then raised | `test_live_default_rpc_serves_a_watcher_scan` |
 | Dust cannot settle an invoice | `min_credit_atoms` floor | `test_dust_does_not_settle_an_invoice` |
 | A look-alike token is not money | contract address compared against the registry | `test_tron_ignores_other_token_contracts` |
 | Bots cannot spend | only xpubs are loaded; no signing code in the package | `test_derivation.py` |

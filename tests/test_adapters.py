@@ -14,14 +14,18 @@ and a ``log`` array, and no ``blockID``).
 
 from __future__ import annotations
 
+import itertools
+import json
+
 import httpx
 import pytest
 import respx
 
+from payments_core.chains import build_adapter
 from payments_core.chains.base import ChainError
 from payments_core.chains.evm import TRANSFER_TOPIC, EvmAdapter
 from payments_core.chains.tron import TronAdapter
-from payments_core.config import CHAINS
+from payments_core.config import CHAINS, get_settings
 
 BSC = CHAINS["bsc"]
 TRON = CHAINS["tron"]
@@ -59,17 +63,50 @@ def _log(amount: int, to_padded: str, block: int = 100, log_index: int = 0) -> d
 # -- EVM -------------------------------------------------------------------
 
 
+def _mock_rpc(
+    *,
+    head: int = 1000,
+    logs: list | None = None,
+    error: dict | None = None,
+    error_for_range: object | None = None,
+    error_above: int = 250,
+) -> list[tuple[int, int]]:
+    """Dispatch on the JSON-RPC method, and record each getLogs range asked for.
+
+    Returning one canned response per call (``side_effect=[...]``) hides how
+    many chunks the adapter actually requests, which is exactly what the range
+    handling is about.
+    """
+    seen: list[tuple[int, int]] = []
+    logs = logs or []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.read())
+        rid = payload.get("id", 1)
+        if error is not None:
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "error": error})
+        if payload["method"] == "eth_blockNumber":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "result": hex(head)})
+        if payload["method"] == "eth_getLogs":
+            params = payload["params"][0]
+            low = int(params["fromBlock"], 16)
+            high = int(params["toBlock"], 16)
+            seen.append((low, high))
+            if error_for_range is not None and (high - low + 1) > error_above:
+                return httpx.Response(
+                    200, json={"jsonrpc": "2.0", "id": rid, "error": error_for_range}
+                )
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "result": logs})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "result": "0x0"})
+
+    respx.post(RPC).mock(side_effect=handler)
+    return seen
+
+
 @respx.mock
 def test_evm_parses_transfer_log():
-    respx.post(RPC).mock(
-        side_effect=[
-            httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": hex(1000)}),
-            httpx.Response(
-                200, json={"jsonrpc": "2.0", "id": 2, "result": [_log(5 * 10**18, PAD_INVOICE)]}
-            ),
-        ]
-    )
-    adapter = EvmAdapter(BSC, RPC)
+    _mock_rpc(logs=[_log(5 * 10**18, PAD_INVOICE)])
+    adapter = EvmAdapter(BSC, RPC, max_block_range=1000)
     transfers = adapter.fetch_transfers([INVOICE_ADDRESS], 0, 1000)
     assert len(transfers) == 1
     assert transfers[0].amount_atoms == 5 * 10**18
@@ -79,43 +116,22 @@ def test_evm_parses_transfer_log():
 
 @respx.mock
 def test_evm_ignores_transfers_to_other_addresses():
-    respx.post(RPC).mock(
-        side_effect=[
-            httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": hex(1000)}),
-            httpx.Response(
-                200,
-                json={
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "result": [_log(5 * 10**18, "0x" + "22" * 20)],
-                },
-            ),
-        ]
-    )
-    adapter = EvmAdapter(BSC, RPC)
+    _mock_rpc(logs=[_log(5 * 10**18, "0x" + "22" * 20)])
+    adapter = EvmAdapter(BSC, RPC, max_block_range=1000)
     assert adapter.fetch_transfers([INVOICE_ADDRESS], 0, 1000) == []
 
 
 @respx.mock
 def test_evm_zero_amount_is_ignored():
-    respx.post(RPC).mock(
-        side_effect=[
-            httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": hex(1000)}),
-            httpx.Response(200, json={"jsonrpc": "2.0", "id": 2, "result": [_log(0, PAD_INVOICE)]}),
-        ]
-    )
-    adapter = EvmAdapter(BSC, RPC)
+    _mock_rpc(logs=[_log(0, PAD_INVOICE)])
+    adapter = EvmAdapter(BSC, RPC, max_block_range=1000)
     assert adapter.fetch_transfers([INVOICE_ADDRESS], 0, 1000) == []
 
 
 @respx.mock
 def test_evm_rpc_error_raises_not_returns_empty():
     # An RPC failure must never look like "no payments".
-    respx.post(RPC).mock(
-        return_value=httpx.Response(
-            200, json={"jsonrpc": "2.0", "id": 1, "error": {"message": "boom"}}
-        )
-    )
+    _mock_rpc(error={"message": "boom"})
     adapter = EvmAdapter(BSC, RPC)
 
     with pytest.raises(ChainError):
@@ -134,19 +150,92 @@ def test_evm_http_500_raises():
 @respx.mock
 def test_evm_chunks_large_block_ranges():
     # 5000 blocks with a 1000-block cap must produce 5 getLogs calls.
-    calls = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        payload = request.read().decode()
-        if "eth_blockNumber" in payload:
-            return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": hex(5000)})
-        calls.append(payload)
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 2, "result": []})
-
-    respx.post(RPC).mock(side_effect=handler)
+    seen = _mock_rpc(head=5000)
     adapter = EvmAdapter(BSC, RPC, max_block_range=1000)
     adapter.fetch_transfers([INVOICE_ADDRESS], 0, 5000)
-    assert len(calls) == 5
+    assert len(seen) == 5
+    assert seen[0] == (1, 1000)
+    assert seen[-1] == (4001, 5000)
+
+
+def test_evm_block_range_default_comes_from_the_chain_registry():
+    # One global width is wrong for every chain but one: a width the endpoint
+    # accepts is a property of the endpoint, not of the code.
+    assert EvmAdapter(CHAINS["bsc"], RPC).max_block_range == CHAINS["bsc"].max_block_range
+    assert EvmAdapter(CHAINS["polygon"], RPC).max_block_range == CHAINS["polygon"].max_block_range
+    # Each is set from a measured probe, not a shared constant.
+    assert CHAINS["polygon"].max_block_range == 3000
+    assert CHAINS["ethereum"].max_block_range == 2000
+    # An explicit argument still wins, and a settings override beats the registry.
+    assert EvmAdapter(CHAINS["bsc"], RPC, max_block_range=7).max_block_range == 7
+    settings = get_settings(evm_max_block_range=42)
+    adapter = build_adapter("polygon", settings)
+    try:
+        assert isinstance(adapter, EvmAdapter)
+        assert adapter.max_block_range == 42
+    finally:
+        adapter.close()
+
+
+@respx.mock
+def test_evm_narrows_the_range_when_the_node_rejects_it():
+    # bsc-dataseed answers -32005 "limit exceeded" for every width. Retrying the
+    # same width forever leaves the watcher stuck and settles nothing.
+    seen = _mock_rpc(head=5000, error_for_range={"code": -32005, "message": "limit exceeded"})
+    adapter = EvmAdapter(BSC, RPC, max_block_range=1000)
+    adapter.fetch_transfers([INVOICE_ADDRESS], 0, 5000)
+
+    widths = [high - low + 1 for low, high in seen]
+    # It shrinks until the node accepts, then keeps scanning at the accepted width.
+    assert widths[0] == 1000
+    assert min(widths) <= 250
+
+    # A rejected attempt is retried from the same start; the *accepted* ranges
+    # are what must tile the window with no gap.
+    accepted = [r for r in seen if r[1] - r[0] + 1 <= 250]
+    assert accepted[0] == (1, 250)
+    assert accepted[-1][1] == 5000
+    for previous, following in itertools.pairwise(accepted):
+        assert following[0] == previous[1] + 1
+
+
+@respx.mock
+def test_evm_honours_the_range_the_node_suggests():
+    # publicnode: "query exceeds max results 20000, retry with the range A-B"
+    seen = _mock_rpc(
+        head=5000,
+        error_for_range={
+            "code": -32602,
+            "message": "query exceeds max results 20000, retry with the range 1001-1200",
+        },
+    )
+    adapter = EvmAdapter(BSC, RPC, max_block_range=1000)
+    adapter.fetch_transfers([INVOICE_ADDRESS], 0, 5000)
+
+    # 200 blocks is the node's own advice; halving would have taken two more
+    # rejected round-trips to get there. The retry restarts at the block the
+    # rejected query started from, so no block is skipped.
+    assert seen[0] == (1, 1000)
+    assert seen[1] == (1, 200)
+
+
+@respx.mock
+def test_evm_raises_when_even_the_floor_is_refused():
+    _mock_rpc(error_for_range={"code": -32005, "message": "limit exceeded"}, error_above=0)
+    adapter = EvmAdapter(BSC, RPC, max_block_range=1000)
+
+    with pytest.raises(ChainError, match="refuses eth_getLogs"):
+        adapter.fetch_transfers([INVOICE_ADDRESS], 0, 5000)
+
+
+@respx.mock
+def test_evm_does_not_narrow_on_a_non_range_error():
+    # A real error must surface immediately, not be retried at ten widths.
+    _mock_rpc(error={"code": -32000, "message": "execution reverted"})
+    adapter = EvmAdapter(BSC, RPC, max_block_range=1000)
+
+    with pytest.raises(ChainError, match="execution reverted"):
+        adapter.fetch_transfers([INVOICE_ADDRESS], 0, 5000)
 
 
 # -- Tron ------------------------------------------------------------------

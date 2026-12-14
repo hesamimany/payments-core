@@ -39,6 +39,36 @@ payments-core seed-pool --chain tron --start-index 0 --count 10
 payments-core watch
 ```
 
+## Choosing an RPC endpoint
+
+An endpoint being reachable says nothing about whether it can serve the query
+the watcher makes. Two well-known defaults could not:
+
+| Endpoint | `eth_getLogs` answer |
+|---|---|
+| `bsc-dataseed.binance.org` | `-32005 limit exceeded` at every width, down to 10 blocks |
+| `polygon-rpc.com` | `403 tenant disabled` (tenant deleted, URL still resolves) |
+
+Neither fails at startup, so the symptom is an invoice that never settles while
+the process looks healthy. The shipped defaults
+(`bsc-rpc.publicnode.com`, `polygon-bor-rpc.publicnode.com`) were chosen by
+running the adapter's own query against them.
+
+Before changing an endpoint, and after any provider announces a change:
+
+```bash
+PAYMENTS_LIVE=1 .venv/bin/python -m pytest tests/test_live.py -q
+```
+
+That suite runs one real watcher pass per enabled EVM chain against whatever
+`PAYMENTS_RPC_*` points at. It is the only check that distinguishes "the URL
+resolves" from "the endpoint can settle an invoice".
+
+Range width is per chain (`ChainSpec.max_block_range`) and the adapter narrows
+automatically when a node refuses a range, honouring a retry hint if the node
+gives one. If it has to shrink to the 10-block floor, it raises instead of
+retrying forever — a watcher that cannot scan must not look idle.
+
 ## Why Tron uses a pool and EVM does not
 
 Creating an EVM address is free — it is just a number. Creating a *usable* Tron

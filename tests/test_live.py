@@ -20,6 +20,7 @@ from decimal import Decimal
 import httpx
 import pytest
 
+from payments_core.chains import build_adapter
 from payments_core.chains.base import ChainError
 from payments_core.chains.evm import TRANSFER_TOPIC, EvmAdapter
 from payments_core.chains.tron import TronAdapter
@@ -170,8 +171,12 @@ def test_live_tron_nile_settles_an_invoice_end_to_end(tmp_path):
             session.commit()
 
             invoice = create_invoice(
-                session, settings,
-                bot_id="live-test", user_id="u1", chain="tron", amount=amount,
+                session,
+                settings,
+                bot_id="live-test",
+                user_id="u1",
+                chain="tron",
+                amount=amount,
             )
             assert invoice.address == probe["to_address"]
             session.add(ChainCursor(chain="tron", last_block=probe["block"] - 1))
@@ -195,11 +200,7 @@ def test_live_tron_nile_settles_an_invoice_end_to_end(tmp_path):
             assert settled.received_atoms >= int(probe["quant"])
             assert settled.credited_atoms > 0
             assert settled.status in {"paid", "overpaid"}, (settled.status, counters)
-            events = (
-                session.query(PaymentEvent)
-                .filter(PaymentEvent.invoice_id == invoice_id)
-                .all()
-            )
+            events = session.query(PaymentEvent).filter(PaymentEvent.invoice_id == invoice_id).all()
             assert events, "no payment_event row was written"
             assert any(e.tx_id == probe["transaction_id"] for e in events)
             for event in events:
@@ -242,6 +243,31 @@ def test_live_bsc_testnet_serves_filtered_getlogs():
         assert block_hash.startswith("0x") and len(block_hash) == 66
     except ChainError as exc:  # pragma: no cover - live only
         pytest.fail(f"BSC testnet endpoint failed: {exc}")
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("chain_key", ["bsc", "polygon", "ethereum"])
+def test_live_default_rpc_serves_a_watcher_scan(chain_key):
+    """The shipped default endpoint must answer the query the watcher makes.
+
+    Both former defaults failed this: ``bsc-dataseed.binance.org`` answers
+    ``-32005 limit exceeded`` for every range and ``polygon-rpc.com`` answers
+    ``403 tenant disabled``. Neither raised at startup — the watcher simply
+    never settled an invoice on that chain.
+    """
+    settings = get_settings()
+    adapter = build_adapter(chain_key, settings)
+    assert isinstance(adapter, EvmAdapter)
+    try:
+        head = adapter.latest_block()
+        assert head > 0
+        # Exactly one watcher pass, at the chain's own width.
+        adapter.fetch_transfers(
+            ["0x000000000000000000000000000000000000dEaD"],
+            head - adapter.max_block_range,
+            head,
+        )
     finally:
         adapter.close()
 
