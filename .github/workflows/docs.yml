@@ -2,7 +2,12 @@ name: Docs
 
 # Builds the documentation site with MkDocs Material and deploys it to GitHub
 # Pages. `mkdocs build --strict` runs first, so a broken internal link or a page
-# missing from the nav fails the deploy instead of shipping a half-empty site.
+# missing from the nav fails the build instead of shipping a half-empty site.
+#
+# Pages on a PRIVATE repository requires a paid GitHub plan. When Pages is not
+# available the build still runs (the strict build is the useful part) and the
+# deploy is skipped with a warning rather than failing the whole run. The built
+# site is uploaded as an artifact so it can be inspected or hosted elsewhere.
 
 on:
   push:
@@ -30,6 +35,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      pages: ${{ steps.pages.outcome == 'success' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -44,22 +51,38 @@ jobs:
         run: mkdocs build --strict
 
       - name: Configure Pages
+        id: pages
         uses: actions/configure-pages@v5
+        # Fails when Pages is not enabled for the repository, which on a private
+        # repo means the plan does not include it. Handled below, not fatal.
+        continue-on-error: true
         with:
-          # Enables Pages for the repository if it has not been enabled yet, so
-          # the first run does not fail with "Pages is not enabled".
           enablement: true
 
-      - uses: actions/upload-pages-artifact@v3
+      - name: Warn if Pages is unavailable
+        if: steps.pages.outcome != 'success'
+        run: |
+          echo "::warning title=GitHub Pages unavailable::The site built successfully but was not deployed. Pages needs to be enabled (Settings -> Pages -> Source: GitHub Actions) and, on a private repository, a plan that includes Pages. See the docs section of the README for alternative hosts."
+
+      - uses: actions/upload-artifact@v4
         with:
+          name: docs-site
           path: site
 
   deploy:
     needs: build
+    if: needs.build.outputs.pages == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: docs-site
+          path: site
+
       - id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: docs-site
