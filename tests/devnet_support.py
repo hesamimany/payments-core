@@ -74,25 +74,62 @@ class Token:
     decimals: int
 
 
+# Methods that change chain state. A transport failure mid-call is ambiguous for
+# these — the transaction may or may not have been mined — so they are never
+# retried silently.
+_MUTATING = frozenset(
+    {"eth_sendTransaction", "eth_sendRawTransaction", "evm_mine", "evm_revert", "evm_snapshot"}
+)
+
+
 class Devnet:
     """Thin JSON-RPC client plus the handful of token helpers a test needs."""
 
     def __init__(self, rpc_url: str, *, timeout: float = 30.0) -> None:
         self.rpc_url = rpc_url
-        self._client = httpx.Client(timeout=timeout)
+        # Anvil closes idle keep-alive sockets. Reusing one from httpx's pool then
+        # fails with "server disconnected without sending a response", which looks
+        # like a chain fault and makes the whole suite flaky for no real reason.
+        # A local devnet is cheap to reconnect to, so do not pool at all.
+        self._client = httpx.Client(
+            timeout=timeout,
+            limits=httpx.Limits(max_keepalive_connections=0, max_connections=16),
+        )
         self._rpc_id = 0
 
     # -- transport ---------------------------------------------------------
     def rpc(self, method: str, params: list[object] | None = None) -> object:
         self._rpc_id += 1
         payload = {"jsonrpc": "2.0", "id": self._rpc_id, "method": method, "params": params or []}
-        resp = self._client.post(self.rpc_url, json=payload)
-        if resp.status_code != 200:
-            raise DevnetError(f"{method}: HTTP {resp.status_code}: {resp.text[:200]}")
-        body = resp.json()
-        if "error" in body:
-            raise DevnetError(f"{method}: {body['error']}")
-        return body.get("result")
+
+        # Retry policy:
+        #   * a read is always safe to retry;
+        #   * a connect-time failure never reached the node, so it is safe too;
+        #   * a mutating call that was *sent* and then lost is ambiguous — the
+        #     transaction may have been mined — so it is never retried.
+        last: Exception | None = None
+        for attempt in range(2):
+            try:
+                resp = self._client.post(self.rpc_url, json=payload)
+            except httpx.TransportError as err:
+                last = err
+                retryable = isinstance(err, httpx.ConnectError) or method not in _MUTATING
+                if attempt == 0 and retryable:
+                    time.sleep(0.1)
+                    continue
+                raise DevnetError(
+                    f"{method}: devnet did not answer ({type(err).__name__}). "
+                    "Is the anvil container still running? ./tests/devnet/up.sh"
+                ) from err
+
+            if resp.status_code != 200:
+                raise DevnetError(f"{method}: HTTP {resp.status_code}: {resp.text[:200]}")
+            body = resp.json()
+            if "error" in body:
+                raise DevnetError(f"{method}: {body['error']}")
+            return body.get("result")
+
+        raise DevnetError(f"{method}: {last}")  # pragma: no cover - loop returns or raises
 
     def close(self) -> None:
         self._client.close()

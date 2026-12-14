@@ -16,16 +16,22 @@ Two details keep this deterministic on a chain that is shared and append-only:
 
 * **Every test gets its own derivation index**, so no two tests ever watch the
   same address. Reusing index 0 was how an earlier test's transfer showed up in a
-  later test's confirmation window and made an invoice read as overpaid.
+  later test's confirmation window and made an invoice read as overpaid. The base
+  is randomised per process, because the devnet survives between runs: a fixed
+  base means run 2 hands out the addresses run 1 already paid.
 * **The first watcher pass happens before the payment**, as it does in production:
   it writes a chain cursor, and later passes re-scan from there. Skipping it puts
   the payment outside the initial "look back one confirmation window".
+
+Run one test process per devnet. Two processes share the chain, mine blocks under
+each other, and a scan from block 0 can see the other's transfers.
 """
 
 from __future__ import annotations
 
 import itertools
 import os
+import random
 
 import devnet_support as devnet
 import pytest
@@ -55,7 +61,16 @@ TEST_EVM_XPUB = (
 INVOICE_ADDRESS_0 = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
 
 # Handed out to every test that needs an address no other test will watch.
-_indices = itertools.count(1000)
+#
+# The base is randomised per process because the devnet is append-only and
+# survives between runs: a fixed base means run 2 hands out the same addresses as
+# run 1, whose transfers are still on chain, and an adapter scan from block 0 then
+# sees more than the test created. That produced a one-in-six flake that looked
+# like a chain fault.
+# Not a secret: any value that differs between runs will do, so a fixed
+# pseudo-random base is exactly right here.
+_BASE = random.randrange(1_000_000, 900_000_000)  # noqa: S311
+_indices = itertools.count(_BASE)
 
 
 def _next_index() -> int:
@@ -63,7 +78,7 @@ def _next_index() -> int:
 
 
 def _scratch_address() -> str:
-    """A valid 20-byte address nothing else in the suite uses."""
+    """A valid 20-byte address nothing else in this suite uses, in any run."""
     return "0x" + f"{next(_indices):040x}"
 
 
